@@ -125,6 +125,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -182,17 +184,25 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 
 /**
- * 阅读页（v2「纸间」）。
+ * 阅读页（v4 外壳化 chrome）。
  *
  * 设计原则 **正文是主角，控件全部让位。**
- *  - 默认只有正文与一条常显的 2dp 进度线；顶栏 / 底栏 / 查找条都靠点按屏幕中部唤出，
- *    再次点按收起，正文的可视高度不因控件常驻而缩水。
+ *  - 默认只有正文与一条常显的页脚（本章进度 / 章序号 / 时钟）；顶栏 / 底栏 / 查找条
+ *    都靠点按屏幕中部唤出，再次点按收起，正文的可视高度不因控件常驻而缩水。
  *  - 正文左右各 [ReaderMetrics.textGutter]（20dp），衬线体、用户字号/行距，
  *    **段间空行**而不是首行缩进——中文网络小说按「段」组织，空行分隔更符合阅读节奏。
- *  - 阅读底色只认 [ReaderPalette.of]（用户显式挑选的方案），不跟随应用外壳主题；
- *    顶栏、底栏、进度线、设置抽屉全部用 `palette.*` 着色，避免「白底黑字夹深色正文」。
+ *  - **内文底色仍只认 [ReaderPalette.of]**（用户显式挑选的方案），不跟随应用外壳主题；
+ *    页脚、顶栏、底栏、查找条、设置抽屉、段评面板、弹窗与加载/错误态这些 **chrome**
+ *    统一走外壳令牌 [LocalTokens]，云台 / 墨白两套设计稿共用**一套布局**，
+ *    只按令牌切换尺度，不按主题复制两份。
+ *  - 两套稿的尺度差异集中在 [ThemeTokens.serifDisplay]（墨白为 true）：
+ *    顶栏 44/48dp、底栏 60/64dp、抽屉行 42/40dp、标题 14/13sp。
+ *  - 圆角一律直接取 `tokens.radiusCard / radiusCover / radiusSheet / radiusChip`，
+ *    不在非 composable 上下文里读 [Radius]（它的 getter 是 `@Composable`）。
  *
  * 连续阅读 多章正文接成**一条** LazyColumn，章与章首尾相接，滚过本章末尾就是下一章，
  *  滚回本章开头就接着上一章（两头都自动接），不换页、不清屏。每章占
@@ -282,6 +292,8 @@ fun ReaderScreen(
     onMoreParagraphComments: () -> Unit = {},
     /** 段评点赞/取消点赞。 */
     onToggleParagraphCommentDigg: (String) -> Unit = {},
+    /** 这本书是不是有声书；只有有声书才在底栏露出「听书」入口。 */
+    isAudio: Boolean = false,
 ) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -360,6 +372,31 @@ fun ReaderScreen(
     val systemDark = isSystemInDarkTheme()
     // 底色只由用户显式挑选（auto 才按系统深浅切夜色），不跟随外壳主题
     val palette = remember(prefs.theme, systemDark) { ReaderPalette.of(prefs.theme, systemDark) }
+
+    // 阅读页整页出血，系统栏必须跟 ReaderPalette 走（外壳的 SystemBarsSync 会把
+    // 状态栏刷成外壳底色，米黄页上会顶出一条深色带）；离开阅读器时还原成外壳底色。
+    val shellTokens = LocalTokens.current
+    val shellDark = LocalDark.current
+    val barView = LocalView.current
+    DisposableEffect(palette, shellTokens, shellDark) {
+        val window = (barView.context as? Activity)?.window
+        if (window != null) {
+            val controller = androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+            val lightIcons = palette.text.luminance() > 0.5f
+            window.statusBarColor = palette.background.toArgb()
+            window.navigationBarColor = palette.background.toArgb()
+            controller.isAppearanceLightStatusBars = !lightIcons
+            controller.isAppearanceLightNavigationBars = !lightIcons
+        }
+        onDispose {
+            val w = (barView.context as? Activity)?.window ?: return@onDispose
+            val c = androidx.core.view.WindowInsetsControllerCompat(w, w.decorView)
+            w.statusBarColor = shellTokens.bg.toArgb()
+            w.navigationBarColor = shellTokens.bg.toArgb()
+            c.isAppearanceLightStatusBars = !shellDark
+            c.isAppearanceLightNavigationBars = !shellDark
+        }
+    }
 
     val (visibleChapIdx, visibleParaIdx) = remember(listState.firstVisibleItemIndex, flow) {
         ReaderFlow.locate(flow, listState.firstVisibleItemIndex)
@@ -500,19 +537,21 @@ fun ReaderScreen(
         }
     }
 
-    val firstChapterIndex = remember(chapters, flow) {
-        val firstId = flow.firstOrNull()?.id.orEmpty()
-        chapters.indexOfFirst { it.id == firstId }.coerceAtLeast(0)
-    }
-    val progress by remember(listState, flow, chapters.size, firstChapterIndex) {
+    // 页脚口径：**本章**进度（章内段落偏移 / 本章段数）+ 当前章序号 / 总章数。
+    // 旧实现给的是全书百分比（按章等权估算），与「14 / 2007」这类章序号并排会互相打架。
+    val chapterProgress by remember(listState, flow) {
         derivedStateOf {
-            ReaderFlow.bookPercent(
-                flow = flow,
-                listIndex = listState.firstVisibleItemIndex,
-                chaptersTotal = chapters.size,
-                firstChapterIndex = firstChapterIndex,
-            )
+            if (flow.isEmpty()) {
+                0f
+            } else {
+                val (k, p) = ReaderFlow.locate(flow, listState.firstVisibleItemIndex)
+                val size = ReaderFlow.contentSize(flow[k])
+                if (size <= 1) 0f else (p.toFloat() / size).coerceIn(0f, 1f)
+            }
         }
+    }
+    val chapterOrdinal = remember(activeChapterId, chapters) {
+        chapters.indexOfFirst { it.id == activeChapterId }.coerceAtLeast(0) + 1
     }
 
     val marksHere = marksByChapter[activeChapterId].orEmpty()
@@ -602,7 +641,6 @@ fun ReaderScreen(
             ReaderTocDrawer(
                 chapters = chapters,
                 currentId = activeChapterId,
-                palette = palette,
                 onSelect = { id ->
                     scope.launch { drawer.close() }
                     onSelect(id)
@@ -621,11 +659,10 @@ fun ReaderScreen(
                 flow.isEmpty() -> ReaderPlaceholder(
                     loading = loading,
                     error = error,
-                    palette = palette,
                     onRetry = onRetry,
                 )
 
-                flow.all { it.paragraphs.isEmpty() && it.images.isEmpty() } -> ReaderEmpty(palette = palette, onRetry = onRetry)
+                flow.all { it.paragraphs.isEmpty() && it.images.isEmpty() } -> ReaderEmpty(onRetry = onRetry)
 
                 activeChapter?.isManga == true && prefs.mangaMode == "paged" -> MangaPagedReader(
                     chapter = activeChapter,
@@ -675,15 +712,16 @@ fun ReaderScreen(
                     .statusBarsPadding()
                     .padding(top = Space.md),
             ) {
+                val t = LocalTokens.current
                 Surface(
-                    shape = RoundedCornerShape(Radius.sm),
-                    color = palette.background,
-                    border = BorderStroke(1.dp, palette.rule),
+                    shape = RoundedCornerShape(t.radiusChip),
+                    color = t.surface,
+                    border = BorderStroke(1.dp, t.rule),
                 ) {
                     Text(
                         text = chapterToast.orEmpty(),
                         fontSize = 11.sp,
-                        color = palette.accent,
+                        color = t.accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = Space.md, vertical = 3.dp),
@@ -691,58 +729,43 @@ fun ReaderScreen(
                 }
             }
 
-            // ---------- 右下角 常显百分比 ----------
-            // 进度线撤了，只在右下角留一个百分比小字 位置最不碍事的地方。
-            // 底栏/设置/段评浮层展开时收起，免得叠在一起。
+            // ---------- 页脚 本章进度 / 章序号 / 时钟 ----------
+            // 页脚压在正文上，所以**颜色跟阅读底色**（palette），几何与数字排版跟外壳令牌。
             if (!chromeVisible && !settingsVisible && !paragraphCommentOpen) {
-                Text(
-                    text = "${(progress * 100).toInt()}%",
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = palette.dim,
+                ReaderFooter(
+                    chapterPercent = chapterProgress,
+                    chapterOrdinal = chapterOrdinal,
+                    chaptersTotal = chapters.size,
+                    clock = clockText,
+                    palette = palette,
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(end = ReaderMetrics.textGutter, bottom = Space.sm),
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding(),
                 )
             }
 
             // ---------- 右下角 自动滚动状态 ----------
             // 只在开了自动滚动时出现；暂停后点一下继续，不必再进设置。
             if (autoSpeed > 0f && !chromeVisible && !settingsVisible && !paragraphCommentOpen) {
+                val t = LocalTokens.current
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
-                        .padding(end = ReaderMetrics.textGutter, bottom = Space.xl)
-                        .clip(RoundedCornerShape(Radius.sm))
+                        .padding(end = ReaderMetrics.textGutter, bottom = Space.xxl)
+                        .clip(RoundedCornerShape(t.radiusChip))
                         .clickable { autoPaused = !autoPaused },
-                    shape = RoundedCornerShape(Radius.sm),
-                    color = palette.background,
-                    border = BorderStroke(1.dp, palette.rule),
+                    shape = RoundedCornerShape(t.radiusChip),
+                    color = t.surface,
+                    border = BorderStroke(1.dp, t.rule),
                 ) {
                     Text(
                         text = if (autoPaused) "继续" else "自动",
                         fontSize = 11.sp,
-                        color = if (autoPaused) palette.accent else palette.dim,
+                        color = if (autoPaused) t.accent else t.ink3,
                         modifier = Modifier.padding(horizontal = Space.sm, vertical = 3.dp),
                     )
                 }
-            }
-
-            // ---------- 左下角 常显时钟 ----------
-            // 与右下角百分比对称 浮层展开时一起收起，不跟底栏抢位置。
-            if (!chromeVisible && !settingsVisible && !paragraphCommentOpen) {
-                Text(
-                    text = clockText,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = palette.dim,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .navigationBarsPadding()
-                        .padding(start = ReaderMetrics.textGutter, bottom = Space.sm),
-                )
             }
 
             // ---------- 底部 底栏（显隐） ----------
@@ -751,8 +774,7 @@ fun ReaderScreen(
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = Space.xs),
+                    .navigationBarsPadding(),
             ) {
                 AnimatedVisibility(
                     visible = chromeVisible && !settingsVisible,
@@ -762,11 +784,11 @@ fun ReaderScreen(
                     ReaderBottomBar(
                         palette = palette,
                         ttsSpeaking = ttsSpeaking,
-                        night = night,
+                        isAudio = isAudio,
                         onOpenToc = { scope.launch { drawer.open() } },
+                        onOpenComments = { onOpenParagraphComments(activeChapterId, visibleParaIdx) },
                         onOpenSettings = { settingsVisible = true },
                         onTtsToggle = onTtsToggle,
-                        onToggleNight = { toggleNight() },
                     )
                 }
             }
@@ -781,7 +803,9 @@ fun ReaderScreen(
                     exit = fadeOut() + slideOutVertically { -it },
                 ) {
                     ReaderTopBar(
+                        palette = palette,
                         title = bookTitle.ifBlank { activeChapter?.title.orEmpty() },
+                        chapterTitle = activeChapter?.title.orEmpty(),
                         bookmarked = bookmarked,
                         isManga = activeChapter?.isManga == true,
                         mangaMode = prefs.mangaMode,
@@ -789,7 +813,6 @@ fun ReaderScreen(
                             val next = if (prefs.mangaMode == "vertical") "paged" else "vertical"
                             onPrefs(prefs.copy(mangaMode = next))
                         },
-                        palette = palette,
                         menuOpen = menuOpen,
                         onMenuOpenChange = { menuOpen = it },
                         onBack = onBack,
@@ -803,6 +826,8 @@ fun ReaderScreen(
                         onToggleShelf = onToggleShelf,
                         onOpenDetail = onOpenDetail,
                         onToggleFind = { toggleFind() },
+                        night = night,
+                        onToggleNight = { toggleNight() },
                     )
                 }
                 AnimatedVisibility(
@@ -811,10 +836,10 @@ fun ReaderScreen(
                     exit = fadeOut() + slideOutVertically { -it },
                 ) {
                     ReaderFindBar(
+                        palette = palette,
                         query = findQuery,
                         hits = findHits.map { it.listIndex },
                         cursor = findCursor,
-                        palette = palette,
                         onQuery = { runFind(it) },
                         onJump = ::jump,
                         onClose = { findOpen = false; runFind("") },
@@ -826,14 +851,15 @@ fun ReaderScreen(
             // 用 material3 的 ModalBottomSheet 面板高于半屏时自动停在半展开档，
             // 上下拖动可收起或铺满，不再像以前一打开就糊满整屏。
             if (settingsVisible) {
+                val t = LocalTokens.current
                 ModalBottomSheet(
                     onDismissRequest = {
                         settingsVisible = false
                         chromeVisible = true
                     },
                     sheetState = settingsSheetState,
-                    containerColor = palette.background,
-                    contentColor = palette.text,
+                    containerColor = t.surface,
+                    contentColor = t.ink,
                     scrimColor = Color.Black.copy(alpha = 0.4f),
                     dragHandle = {
                         Box(
@@ -844,17 +870,16 @@ fun ReaderScreen(
                         ) {
                             Box(
                                 Modifier
-                                    .width(32.dp)
-                                    .height(4.dp)
+                                    .width(34.dp)
+                                    .height(3.dp)
                                     .clip(CircleShape)
-                                    .background(palette.rule),
+                                    .background(t.rule),
                             )
                         }
                     },
                 ) {
                     ReaderSettingsSheet(
                         prefs = prefs,
-                        palette = palette,
                         selectedThemeKey = when (prefs.theme) {
                             "auto" -> if (systemDark) "dark" else "paper"
                             else -> prefs.theme
@@ -871,7 +896,6 @@ fun ReaderScreen(
             }
 
             // ---------- 段评面板 点段末气泡打开 ----------
-            // 遮罩和面板都用阅读底色，夜色阅读下不会弹出一块刺眼的白板。
             AnimatedVisibility(
                 visible = paragraphCommentOpen,
                 enter = fadeIn(),
@@ -899,7 +923,6 @@ fun ReaderScreen(
                     loading = paragraphCommentsLoading,
                     error = paragraphCommentError,
                     hasMore = paragraphCommentsHasMore,
-                    palette = palette,
                     onMore = onMoreParagraphComments,
                     onClose = onCloseParagraphComments,
                     onToggleDigg = onToggleParagraphCommentDigg,
@@ -909,64 +932,54 @@ fun ReaderScreen(
     }
 
     markTarget?.let { (chapterId, index, text) ->
-        // 对话框也跟随阅读底色，否则夜色阅读下会弹出一块刺眼的白板
-        MaterialTheme(
-            colorScheme = MaterialTheme.colorScheme.copy(
-                surface = palette.background,
-                surfaceContainerHigh = palette.background,
-                onSurface = palette.text,
-                onSurfaceVariant = palette.dim,
-                primary = palette.accent,
-            ),
-        ) {
-            AlertDialog(
-                onDismissRequest = { markTarget = null },
-                title = { Text("第 ${index + 1} 段", color = palette.title) },
-                text = {
-                    Column {
-                        Text(text.take(120), fontSize = 13.sp, color = palette.text)
-                        Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                            TextButton(onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("段落", text))
-                                markTarget = null
-                            }) { Text("复制", color = palette.accent) }
-                            TextButton(onClick = {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_WEB_SEARCH)
-                                        .putExtra(SearchManager.QUERY, text.take(60))
+        // 对话框跟外壳令牌（surface / ink / accent），不再单独切到阅读底色。
+        AlertDialog(
+            onDismissRequest = { markTarget = null },
+            title = { Text(text = "第 ${index + 1} 段") },
+            text = {
+                Column {
+                    Text(text.take(120), fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        TextButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("段落", text))
+                            markTarget = null
+                        }) { Text("复制") }
+                        TextButton(onClick = {
+                            context.startActivity(
+                                Intent(Intent.ACTION_WEB_SEARCH)
+                                    .putExtra(SearchManager.QUERY, text.take(60))
+                            )
+                            markTarget = null
+                        }) { Text("搜索") }
+                        TextButton(onClick = {
+                            context.startActivity(
+                                Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                    },
+                                    "分享段落",
                                 )
-                                markTarget = null
-                            }) { Text("搜索", color = palette.accent) }
-                            TextButton(onClick = {
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, text)
-                                        },
-                                        "分享段落",
-                                    )
-                                )
-                                markTarget = null
-                            }) { Text("分享", color = palette.accent) }
-                        }
+                            )
+                            markTarget = null
+                        }) { Text("分享") }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        onToggleMark(chapterId, index, text, Mark.KIND_HIGHLIGHT)
-                        markTarget = null
-                    }) { Text("高亮", color = palette.accent) }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        onToggleMark(chapterId, index, text, Mark.KIND_BOOKMARK)
-                        markTarget = null
-                    }) { Text("加书签", color = palette.accent) }
-                },
-            )
-        }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onToggleMark(chapterId, index, text, Mark.KIND_HIGHLIGHT)
+                    markTarget = null
+                }) { Text("高亮") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    onToggleMark(chapterId, index, text, Mark.KIND_BOOKMARK)
+                    markTarget = null
+                }) { Text("加书签") }
+            },
+        )
     }
 }
 
@@ -978,33 +991,35 @@ fun ReaderScreen(
 private fun ReaderPlaceholder(
     loading: Boolean,
     error: String,
-    palette: ReaderPalette,
     onRetry: () -> Unit,
 ) {
+    val t = LocalTokens.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (loading) {
+                // 设计稿的加载态是骨架条而不是菊花；这里保留菊花但把尺寸压到 22dp，
+                // 免得在正文还没来的时候先糊一个转圈。
                 CircularProgressIndicator(
-                    color = palette.accent,
+                    color = t.accent,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(22.dp),
                 )
                 Text(
-                    "正在取正文…",
+                    text = "正在取正文…",
                     fontSize = 13.sp,
-                    color = palette.dim,
+                    color = t.ink3,
                     modifier = Modifier.padding(top = Space.md),
                 )
             } else {
                 Text(
                     text = error.ifEmpty { "正文未加载" },
-                    color = if (error.isNotEmpty()) palette.accent else palette.dim,
+                    color = if (error.isNotEmpty()) t.accent else t.ink3,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = Space.huge),
                 )
                 TextButton(onClick = onRetry) {
-                    Text("重试", fontSize = 14.sp, color = palette.accent)
+                    Text(text = "重试", fontSize = 14.sp, color = t.accent)
                 }
             }
         }
@@ -1012,16 +1027,17 @@ private fun ReaderPlaceholder(
 }
 
 @Composable
-private fun ReaderEmpty(palette: ReaderPalette, onRetry: () -> Unit) {
+private fun ReaderEmpty(onRetry: () -> Unit) {
+    val t = LocalTokens.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                "本章暂无正文",
+                text = "本章暂无正文",
                 fontSize = 14.sp,
-                color = palette.dim,
+                color = t.ink3,
             )
             TextButton(onClick = onRetry) {
-                Text("重试", fontSize = 14.sp, color = palette.accent)
+                Text(text = "重试", fontSize = 14.sp, color = t.accent)
             }
         }
     }
@@ -1823,13 +1839,13 @@ private fun MangaPagedReader(
  * ================================================================== */
 
 /** 气泡图标尺寸。 */
-private val BubbleIconSize = 11.dp
+private val BubbleIconSize = 10.dp
 
 /** 图标与条数之间的间距。 */
 private val BubbleIconGap = 3.dp
 
 /** 气泡左右内边距。 */
-private val BubblePaddingH = 5.dp
+private val BubblePaddingH = 6.dp
 
 /**
  * 气泡上下内边距。
@@ -1839,17 +1855,22 @@ private val BubblePaddingH = 5.dp
  */
 private val BubblePaddingV = 1.dp
 
+/** 气泡描边宽度 计入占位符尺寸，两处必须同源。 */
+private val BubbleBorder = 1.dp
+
 /**
  * 气泡里条数文字的样式。
  *
  * 占位符测量与实际渲染必须用**同一个**样式，否则占位出来的矩形和气泡实际尺寸对不上，
  * 气泡会被裁掉。字体也要显式指定 渲染时 material3 的 Text 会把样式合进来，
  * 而测量用的是纯样式，两边字体不一致就会差出几个像素。
+ * `tnum` 让「99+」和两位数等宽，气泡不会随条数跳动。
  */
 private val BubbleCountStyle = TextStyle(
     fontFamily = Sans,
-    fontSize = 11.sp,
-    lineHeight = 13.sp,
+    fontSize = 10.sp,
+    lineHeight = 12.sp,
+    fontFeatureSettings = "tnum",
 )
 
 /**
@@ -1858,7 +1879,8 @@ private val BubbleCountStyle = TextStyle(
  * 旧实现把它排在正文右缘的一条固定轨道上（整章留 22dp），既挤了正文宽度，
  * 又让人误以为那是一条装饰线。现在内联到段末，跟着句子走。
  *
- * `hot` 用强调色、其余用次要色；`authorCommented` 用实心气泡图标区分。
+ * 气泡是**正文内联件**，所以颜色仍取 [ReaderPalette]（内文底色不跟外壳主题）；
+ * 几何统一成「胶囊 + 1dp 描边」，`hot` 用强调色描边、其余用分隔线描边。
  * 文字与颜色双通道，读屏能拿到「段评 N 条，作者参与」。
  */
 @Composable
@@ -1868,7 +1890,7 @@ private fun InlineBubble(
     onClick: () -> Unit,
 ) {
     val tint = if (bubble.hot) palette.accent else palette.dim
-    val fill = if (bubble.hot) palette.accent.copy(alpha = 0.12f) else palette.rule.copy(alpha = 0.7f)
+    val stroke = if (bubble.hot) palette.accent else palette.rule
     val desc = buildString {
         append("段评 ${bubble.count} 条")
         if (bubble.authorCommented) append("，作者参与")
@@ -1880,7 +1902,7 @@ private fun InlineBubble(
             // 点按范围也一并变大（Compose 的 clickable 不带最小触摸区）。
             .fillMaxSize()
             .clip(CircleShape)
-            .background(fill)
+            .border(BubbleBorder, stroke, CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = BubblePaddingH, vertical = BubblePaddingV)
             // 整个气泡读作一个节点 「段评 12 条，作者参与，点开查看」。
@@ -1903,7 +1925,8 @@ private fun InlineBubble(
             style = BubbleCountStyle,
             color = tint,
             maxLines = 1,
-        )    }
+        )
+    }
 }
 
 /** 气泡里的条数文案 过 99 就收成「99+」，免得把行末撑开。 */
@@ -1935,8 +1958,10 @@ private fun rememberBubblePlaceholder(
         val gapPx = with(density) { BubbleIconGap.toPx() }
         val padHPx = with(density) { BubblePaddingH.toPx() }
         val padVPx = with(density) { BubblePaddingV.toPx() }
-        val widthPx = text.size.width + iconPx + gapPx + padHPx * 2
-        val heightPx = max(text.size.height.toFloat(), iconPx) + padVPx * 2
+        // 描边画在内容之外，宽度与高度都要把两侧的描边算进去，否则圆角被裁。
+        val borderPx = with(density) { BubbleBorder.toPx() }
+        val widthPx = text.size.width + iconPx + gapPx + padHPx * 2 + borderPx * 2
+        val heightPx = max(text.size.height.toFloat(), iconPx) + padVPx * 2 + borderPx * 2
         Placeholder(
             // 多留 1px 占位符的取整（ceilToInt）与这里的换算可能差一点点，
             // 不留余量的话气泡的圆角会被裁掉一像素。
@@ -1963,8 +1988,7 @@ private fun Float.pxToSp(density: Density): TextUnit =
 /**
  * 段评面板 某一段的短评列表。
  *
- * 失败只显示在面板里，**不碰正文**——读者正在看书，一条评论读不出来
- * 不该打断阅读。加载失败时正文照常可读、面板照常可关。
+ * 外壳化 chrome：容器、文字、分隔线都走 [LocalTokens]，与顶栏 / 底栏 / 抽屉同一套语言。
  */
 @Composable
 private fun ParagraphCommentSheet(
@@ -1974,23 +1998,19 @@ private fun ParagraphCommentSheet(
     loading: Boolean,
     error: String,
     hasMore: Boolean,
-    palette: ReaderPalette,
     onMore: () -> Unit,
     onClose: () -> Unit,
     onToggleDigg: (String) -> Unit = {},
 ) {
+    val t = LocalTokens.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = Radius.xl, topEnd = Radius.xl),
-        color = palette.background,
+        shape = RoundedCornerShape(topStart = t.radiusSheet, topEnd = t.radiusSheet),
+        color = t.surface,
+        contentColor = t.ink,
         shadowElevation = Elevation.raised,
     ) {
-        Column(
-            Modifier
-                // 面板最多占屏幕 60%，剩下的留给正文，读者随时能看到自己评的是哪一段
-                .fillMaxHeight(0.6f)
-                .navigationBarsPadding(),
-        ) {            // 拖拽条
+        Column(Modifier.fillMaxHeight(0.6f).navigationBarsPadding()) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -1999,10 +2019,10 @@ private fun ParagraphCommentSheet(
             ) {
                 Box(
                     Modifier
-                        .width(32.dp)
-                        .height(4.dp)
+                        .width(34.dp)
+                        .height(3.dp)
                         .clip(CircleShape)
-                        .background(palette.rule),
+                        .background(t.rule),
                 )
             }
             Row(
@@ -2016,47 +2036,36 @@ private fun ParagraphCommentSheet(
                         text = "第 ${index + 1} 段 段评",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = palette.title,
+                        fontFamily = t.chromeTitleFamily,
+                        color = t.ink,
                     )
                     if (total > 0) {
                         Text(
                             text = "共 $total 条",
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
-                            color = palette.dim,
+                            color = t.ink3,
                         )
                     }
                 }
                 IconButton(onClick = onClose) {
                     Icon(
-                        Icons.Filled.Close,
+                        imageVector = Icons.Filled.Close,
                         contentDescription = "关闭段评",
-                        tint = palette.dim,
+                        tint = t.ink3,
                         modifier = Modifier.size(20.dp),
                     )
                 }
             }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(palette.rule),
-            )
-
+            Box(Modifier.fillMaxWidth().height(1.dp).background(t.rule))
             when {
-                // 错误优先于空态 读不到评论要说清楚原因，不能只给一句「暂无」
                 error.isNotEmpty() -> Box(
                     Modifier
                         .fillMaxWidth()
                         .padding(Space.xxl),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = error,
-                        fontSize = 13.sp,
-                        color = palette.accent,
-                        textAlign = TextAlign.Center,
-                    )
+                    Text(text = error, fontSize = 13.sp, color = t.accent, textAlign = TextAlign.Center)
                 }
 
                 comments.isEmpty() && loading -> Box(
@@ -2066,7 +2075,7 @@ private fun ParagraphCommentSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(
-                        color = palette.accent,
+                        color = t.accent,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(22.dp),
                     )
@@ -2078,11 +2087,7 @@ private fun ParagraphCommentSheet(
                         .padding(Space.xxl),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "这一段还没有段评",
-                        fontSize = 13.sp,
-                        color = palette.dim,
-                    )
+                    Text(text = "这一段还没有段评", fontSize = 13.sp, color = t.ink3)
                 }
 
                 else -> Column(
@@ -2091,11 +2096,7 @@ private fun ParagraphCommentSheet(
                         .verticalScroll(rememberScrollState()),
                 ) {
                     comments.forEach { comment ->
-                        ParagraphCommentRow(
-                            comment = comment,
-                            palette = palette,
-                            onToggleDigg = { onToggleDigg(comment.id) },
-                        )
+                        ParagraphCommentRow(comment = comment, onToggleDigg = { onToggleDigg(comment.id) })
                     }
                     if (hasMore) {
                         TextButton(
@@ -2105,11 +2106,7 @@ private fun ParagraphCommentSheet(
                                 .fillMaxWidth()
                                 .padding(vertical = Space.xs),
                         ) {
-                            Text(
-                                text = if (loading) "加载中…" else "加载更多",
-                                fontSize = 13.sp,
-                                color = palette.accent,
-                            )
+                            Text(text = if (loading) "加载中…" else "加载更多", fontSize = 13.sp, color = t.accent)
                         }
                     }
                 }
@@ -2122,34 +2119,29 @@ private fun ParagraphCommentSheet(
 @Composable
 private fun ParagraphCommentRow(
     comment: BookHotReview,
-    palette: ReaderPalette,
     onToggleDigg: () -> Unit = {},
 ) {
+    val t = LocalTokens.current
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = Space.gutter, vertical = Space.md),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ParagraphCommentAvatar(url = comment.avatar, name = comment.user, palette = palette)
+            ParagraphCommentAvatar(url = comment.avatar, name = comment.user)
             Spacer(Modifier.width(Space.sm))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = comment.user,
                     fontSize = 13.sp,
                     lineHeight = 17.sp,
-                    color = palette.title,
+                    color = t.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val whenText = readerRelativeTime(comment.createdAt)
                 if (whenText.isNotEmpty()) {
-                    Text(
-                        text = whenText,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        color = palette.dim,
-                    )
+                    Text(text = whenText, fontSize = 11.sp, lineHeight = 15.sp, color = t.ink3)
                 }
             }
             if (comment.score.isNotBlank()) {
@@ -2157,7 +2149,7 @@ private fun ParagraphCommentRow(
                     text = comment.score,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
-                    color = palette.accent,
+                    color = t.accent,
                 )
             }
         }
@@ -2165,66 +2157,52 @@ private fun ParagraphCommentRow(
             text = comment.text,
             fontSize = 14.sp,
             lineHeight = 21.sp,
-            color = palette.text,
+            color = t.ink2,
             modifier = Modifier.padding(top = Space.xs),
         )
         Row(
             Modifier.padding(top = Space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val diggTint = if (comment.userLiked) t.accent else t.ink3
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.clickable(onClick = onToggleDigg),
             ) {
                 Icon(
-                    Icons.Filled.ThumbUp,
+                    imageVector = Icons.Filled.ThumbUp,
                     contentDescription = null,
-                    tint = if (comment.userLiked) palette.accent else palette.dim,
+                    tint = diggTint,
                     modifier = Modifier.size(12.dp),
                 )
                 Spacer(Modifier.width(3.dp))
-                Text(
-                    text = comment.digg.toString(),
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = if (comment.userLiked) palette.accent else palette.dim,
-                )
+                Text(text = comment.digg.toString(), fontSize = 11.sp, lineHeight = 15.sp, color = diggTint)
             }
             if (comment.replyCount > 0) {
                 Spacer(Modifier.width(Space.sm))
                 Icon(
-                    Icons.Filled.ChatBubbleOutline,
+                    imageVector = Icons.Filled.ChatBubbleOutline,
                     contentDescription = null,
-                    tint = palette.dim,
+                    tint = t.ink3,
                     modifier = Modifier.size(12.dp),
                 )
                 Spacer(Modifier.width(3.dp))
-                Text(
-                    text = comment.replyCount.toString(),
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = palette.dim,
-                )
+                Text(text = comment.replyCount.toString(), fontSize = 11.sp, lineHeight = 15.sp, color = t.ink3)
             }
         }
     }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(palette.rule),
-    )
+    Box(Modifier.fillMaxWidth().height(1.dp).background(t.rule))
 }
 
 /** 段评头像 圆形；没有头像就用用户名首字。 */
 @Composable
-private fun ParagraphCommentAvatar(url: String, name: String, palette: ReaderPalette) {
+private fun ParagraphCommentAvatar(url: String, name: String) {
+    val t = LocalTokens.current
     Box(
         Modifier
             .size(28.dp)
             .clip(CircleShape)
-            // 头像底色用发丝线的深一档 跟着阅读底色走，夜色下不会是一块白饼
-            .background(palette.rule),
+            .background(t.raised),
         contentAlignment = Alignment.Center,
     ) {
         if (url.isNotBlank()) {
@@ -2235,11 +2213,7 @@ private fun ParagraphCommentAvatar(url: String, name: String, palette: ReaderPal
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            Text(
-                text = name.take(1),
-                fontSize = 12.sp,
-                color = palette.dim,
-            )
+            Text(text = name.take(1), fontSize = 12.sp, color = t.ink3)
         }
     }
 }
@@ -2268,12 +2242,13 @@ private fun readerRelativeTime(epochSeconds: Long): String {
 
 @Composable
 private fun ReaderTopBar(
+    palette: ReaderPalette,
     title: String,
+    chapterTitle: String = "",
     bookmarked: Boolean,
     isManga: Boolean = false,
     mangaMode: String = "vertical",
     onToggleMangaMode: () -> Unit = {},
-    palette: ReaderPalette,
     menuOpen: Boolean,
     onMenuOpenChange: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -2282,34 +2257,54 @@ private fun ReaderTopBar(
     onToggleShelf: () -> Unit = {},
     onOpenDetail: () -> Unit = {},
     onToggleFind: () -> Unit,
+    night: Boolean = false,
+    onToggleNight: () -> Unit = {},
 ) {
+    val t = LocalTokens.current
     Row(
         Modifier
             .fillMaxWidth()
-            .background(palette.background.copy(alpha = 0.97f))
+            .background(palette.background)
             .consumeTaps()
-            .padding(horizontal = Space.xs, vertical = Space.xs),
+            .height(t.chromeTopBarHeight())
+            .padding(horizontal = if (t.serifDisplay) Space.lg else Space.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
             Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "返回",
                 tint = palette.text,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
-        Text(
-            text = title,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = palette.title,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
+        // 中间两行 书名 + 章节名；两套稿一致，只是字号 / 字族不同。
+        Column(
+            Modifier
                 .weight(1f)
                 .padding(horizontal = Space.sm),
-        )
+        ) {
+            Text(
+                text = title,
+                fontSize = t.chromeTitleSize(),
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = t.chromeTitleFamily,
+                color = palette.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (chapterTitle.isNotEmpty() && chapterTitle != title) {
+                Text(
+                    text = chapterTitle,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = palette.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (isManga) {
             TextButton(
                 onClick = onToggleMangaMode,
@@ -2323,17 +2318,9 @@ private fun ReaderTopBar(
                 )
             }
         }
-        IconButton(onClick = onOpenDetail) {
-            Icon(
-                Icons.Outlined.Info,
-                contentDescription = "书籍详情",
-                tint = palette.dim,
-                modifier = Modifier.size(20.dp),
-            )
-        }
         IconButton(onClick = onToggleBookmark) {
             Icon(
-                Icons.Filled.Bookmark,
+                imageVector = Icons.Filled.Bookmark,
                 contentDescription = if (bookmarked) "取消书签" else "加书签",
                 tint = if (bookmarked) palette.accent else palette.dim,
                 modifier = Modifier.size(20.dp),
@@ -2342,81 +2329,80 @@ private fun ReaderTopBar(
         Box {
             IconButton(onClick = { onMenuOpenChange(true) }) {
                 Icon(
-                    Icons.Filled.MoreVert,
+                    imageVector = Icons.Filled.MoreVert,
                     contentDescription = "更多",
                     tint = palette.text,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
-            // 菜单浮在阅读底色上 容器色也换到 palette，否则夜色阅读会弹出一块浅色面板
-            MaterialTheme(
-                colorScheme = MaterialTheme.colorScheme.copy(
-                    surface = palette.background,
-                    surfaceContainer = palette.background,
-                    surfaceContainerLow = palette.background,
-                    surfaceContainerHigh = palette.background,
-                    onSurface = palette.text,
-                    onSurfaceVariant = palette.dim,
-                ),
+            // 菜单容器色已由外壳令牌派生（MaterialTheme.colorScheme.surface = tokens.surface），
+            // 不再单独切到阅读底色。
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { onMenuOpenChange(false) },
+                containerColor = palette.background,
             ) {
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { onMenuOpenChange(false) },
-                ) {
-                    if (isManga) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (mangaMode == "vertical") "切换为翻页模式" else "切换为条漫模式",
-                                    fontSize = 13.sp,
-                                    color = palette.text,
-                                )
-                            },
-                            onClick = {
-                                onMenuOpenChange(false)
-                                onToggleMangaMode()
-                            },
-                        )
-                    }
-                    // 阅读页也能收书 从「发现」点开一本书直接读、读着读着想留着，
-                    // 以前只能退回详情页才加得上，这里补一个入口。
+                if (isManga) {
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = if (inShelf) "移出书架" else "加入书架",
+                                text = if (mangaMode == "vertical") "切换为翻页模式" else "切换为条漫模式",
                                 fontSize = 13.sp,
                                 color = palette.text,
                             )
                         },
-                        leadingIcon = {
-                            Icon(
-                                Icons.AutoMirrored.Filled.LibraryBooks,
-                                contentDescription = null,
-                                tint = palette.dim,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        onClick = {
-                            onMenuOpenChange(false)
-                            onToggleShelf()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("章内查找", fontSize = 13.sp, color = palette.text) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Filled.Search,
-                                contentDescription = null,
-                                tint = palette.dim,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        onClick = {
-                            onMenuOpenChange(false)
-                            onToggleFind()
-                        },
+                        onClick = { onMenuOpenChange(false); onToggleMangaMode() },
                     )
                 }
+                DropdownMenuItem(
+                    text = { Text(text = "章内查找", fontSize = 13.sp, color = palette.text) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = palette.dim,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = { onMenuOpenChange(false); onToggleFind() },
+                )
+                DropdownMenuItem(
+                    text = { Text(text = "书籍详情", fontSize = 13.sp, color = palette.text) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = palette.dim,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = { onMenuOpenChange(false); onOpenDetail() },
+                )
+                DropdownMenuItem(
+                    text = { Text(text = if (inShelf) "移出书架" else "加入书架", fontSize = 13.sp, color = palette.text) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.LibraryBooks,
+                            contentDescription = null,
+                            tint = palette.dim,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = { onMenuOpenChange(false); onToggleShelf() },
+                )
+                // 夜间开关从底栏挪进这里 底栏只留目录 / 段评 / 设置 / 听书。
+                DropdownMenuItem(
+                    text = { Text(text = if (night) "退出夜间" else "夜间模式", fontSize = 13.sp, color = palette.text) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.DarkMode,
+                            contentDescription = null,
+                            tint = palette.dim,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = { onMenuOpenChange(false); onToggleNight() },
+                )
             }
         }
     }
@@ -2424,18 +2410,19 @@ private fun ReaderTopBar(
 
 @Composable
 private fun ReaderFindBar(
+    palette: ReaderPalette,
     query: String,
     hits: List<Int>,
     cursor: Int,
-    palette: ReaderPalette,
     onQuery: (String) -> Unit,
     onJump: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
+    val t = LocalTokens.current
     Row(
         Modifier
             .fillMaxWidth()
-            .background(palette.background.copy(alpha = 0.97f))
+            .background(palette.background)
             .consumeTaps()
             .padding(start = Space.md, end = Space.xs, top = Space.xs, bottom = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -2443,9 +2430,9 @@ private fun ReaderFindBar(
         OutlinedTextField(
             value = query,
             onValueChange = onQuery,
-            placeholder = { Text("本章查找", fontSize = 13.sp, color = palette.dim) },
+            placeholder = { Text(text = "本章查找", fontSize = 13.sp, color = palette.dim) },
             singleLine = true,
-            shape = RoundedCornerShape(Radius.sm),
+            shape = RoundedCornerShape(t.radiusChip),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = palette.text,
                 unfocusedTextColor = palette.text,
@@ -2466,21 +2453,21 @@ private fun ReaderFindBar(
         )
         IconButton(onClick = { onJump(-1) }, enabled = hits.isNotEmpty()) {
             Icon(
-                Icons.Filled.KeyboardArrowUp,
+                imageVector = Icons.Filled.KeyboardArrowUp,
                 contentDescription = "上一处",
                 tint = if (hits.isEmpty()) palette.rule else palette.text,
             )
         }
         IconButton(onClick = { onJump(1) }, enabled = hits.isNotEmpty()) {
             Icon(
-                Icons.Filled.KeyboardArrowDown,
+                imageVector = Icons.Filled.KeyboardArrowDown,
                 contentDescription = "下一处",
                 tint = if (hits.isEmpty()) palette.rule else palette.text,
             )
         }
         IconButton(onClick = onClose) {
             Icon(
-                Icons.Filled.Close,
+                imageVector = Icons.Filled.Close,
                 contentDescription = "关闭查找",
                 tint = palette.dim,
             )
@@ -2496,57 +2483,61 @@ private fun ReaderFindBar(
 private fun ReaderBottomBar(
     palette: ReaderPalette,
     ttsSpeaking: Boolean,
-    night: Boolean,
+    isAudio: Boolean,
     onOpenToc: () -> Unit,
+    onOpenComments: () -> Unit,
     onOpenSettings: () -> Unit,
     onTtsToggle: () -> Unit,
-    onToggleNight: () -> Unit,
 ) {
+    val t = LocalTokens.current
+    // 标签以 [ReaderMetrics.bottomActions] 为准（单测钉住顺序），这里只补图标与动作；
+    // 「听书」只在有声书里出现，朗读中换成「暂停」。
+    val labels = ReaderMetrics.bottomActions
+    val actions = buildList {
+        add(Triple(labels[0], Icons.Filled.Menu, onOpenToc))
+        add(Triple(labels[1], Icons.Filled.ChatBubbleOutline, onOpenComments))
+        add(Triple(labels[2], Icons.Filled.Settings, onOpenSettings))
+        if (isAudio) {
+            add(
+                Triple(
+                    if (ttsSpeaking) "暂停" else labels[3],
+                    if (ttsSpeaking) Icons.Filled.Pause else Icons.Filled.Headphones,
+                    onTtsToggle,
+                ),
+            )
+        }
+    }
     Row(
         Modifier
             .fillMaxWidth()
-            .background(palette.background.copy(alpha = 0.97f))
+            .background(palette.background)
             .consumeTaps()
-            .padding(horizontal = Space.sm, vertical = Space.sm),
+            .height(t.chromeBottomBarHeight())
+            .padding(horizontal = Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        // 文案与顺序由 ReaderMetrics.bottomActions 决定（有单测钉住）
-        ReaderMetrics.bottomActions.forEach { action ->
-            val active = (action == "听书" && ttsSpeaking) || (action == "夜间" && night)
-            val tint = if (active) palette.accent else palette.text
-            val label = if (action == "听书" && ttsSpeaking) "暂停" else action
-            val icon = when (action) {
-                "目录" -> Icons.Filled.Menu
-                "设置" -> Icons.Filled.Settings
-                "听书" -> if (ttsSpeaking) Icons.Filled.Pause else Icons.Filled.Headphones
-                else -> Icons.Filled.DarkMode
-            }
-            val onClick = when (action) {
-                "目录" -> onOpenToc
-                "设置" -> onOpenSettings
-                "听书" -> onTtsToggle
-                else -> onToggleNight
-            }
+        actions.forEach { (label, icon, onClick) ->
+            val active = label == "暂停"
             Column(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(Radius.sm))
-                    .clickable(onClick = onClick)
-                    .padding(vertical = Space.xs),
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(t.radiusChip))
+                    .clickable(onClick = onClick),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    icon,
+                    imageVector = icon,
                     contentDescription = label,
-                    tint = tint,
-                    modifier = Modifier.size(24.dp),
+                    tint = if (active) palette.accent else palette.dim,
+                    modifier = Modifier.size(20.dp),
                 )
                 Text(
                     text = label,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
+                    fontSize = if (t.serifDisplay) 10.sp else 11.sp,
+                    lineHeight = 14.sp,
                     color = if (active) palette.accent else palette.dim,
                     maxLines = 1,
                 )
@@ -2563,30 +2554,21 @@ private fun ReaderBottomBar(
 private fun ReaderTocDrawer(
     chapters: List<Chapter>,
     currentId: String?,
-    palette: ReaderPalette,
     onSelect: (String) -> Unit,
 ) {
-    ModalDrawerSheet(
-        drawerContainerColor = palette.background,
-        drawerContentColor = palette.text,
-    ) {
+    val t = LocalTokens.current
+    ModalDrawerSheet(drawerContainerColor = t.surface, drawerContentColor = t.ink) {
         Column(Modifier.fillMaxHeight()) {
             Text(
-                "目录 ${chapters.size} 章",
+                text = "目录 ${chapters.size} 章",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = palette.title,
-                modifier = Modifier.padding(
-                    start = Space.gutter,
-                    end = Space.gutter,
-                    top = Space.lg,
-                    bottom = Space.sm,
-                ),
+                fontFamily = t.chromeTitleFamily,
+                color = t.ink,
+                modifier = Modifier.padding(start = Space.gutter, end = Space.gutter, top = Space.lg, bottom = Space.sm),
             )
-            // 抽屉目录打开即定位当前章 上千章时从头滚起等于不可用。
-            // 另外给一个输入框 纯数字直接滚到那一章（937 章滑到第 800 章要几十屏），
-            // 输中文则回到按标题筛选。这里的输入框没有复用 CompactSearchField——
-            // 它取的是 App 主题色，在夜色阅读配色下会亮成一块白板。
+
+            // 抽屉目录打开即定位当前章；输入框沿用本文件版本（同样吃外壳令牌）。
             var tocQuery by remember { mutableStateOf("") }
             val tocJump = chapterJumpIndex(tocQuery.trim(), chapters.size)
             val tocShown = remember(chapters, tocQuery, tocJump) {
@@ -2608,24 +2590,18 @@ private fun ReaderTocDrawer(
             TocJumpField(
                 value = tocQuery,
                 onValueChange = { tocQuery = it },
-                palette = palette,
-                modifier = Modifier.padding(
-                    start = Space.gutter,
-                    end = Space.gutter,
-                    bottom = Space.sm,
-                ),
+                modifier = Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = Space.sm),
             )
             if (tocQuery.isNotBlank() && tocJump == null && tocShown.isEmpty()) {
                 Text(
                     text = "没有匹配的章节",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
-                    color = palette.dim,
+                    color = t.ink3,
                     modifier = Modifier.padding(horizontal = Space.gutter, vertical = Space.sm),
                 )
             }
-            // state 必须接上 不接的话 scrollToItem 作用在一个没人渲染的
-            // LazyListState 上，它永远等不到布局，目录打开就停在第 1 章。
+            // state 必须接上，否则定位与筛选后滚不动。
             LazyColumn(state = tocState, modifier = Modifier.weight(1f)) {
                 itemsIndexed(tocShown, key = { _, c -> c.id }) { _, c ->
                     val active = c.id == currentId
@@ -2643,7 +2619,7 @@ private fun ReaderTocDrawer(
                             lineHeight = 19.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            color = if (active) palette.accent else palette.text,
+                            color = if (active) t.accent else t.ink,
                             modifier = Modifier.weight(1f),
                         )
                         if (active) {
@@ -2651,7 +2627,7 @@ private fun ReaderTocDrawer(
                                 Modifier
                                     .width(3.dp)
                                     .height(14.dp)
-                                    .background(palette.accent),
+                                    .background(t.accent),
                             )
                         }
                     }
@@ -2664,20 +2640,20 @@ private fun ReaderTocDrawer(
 /**
  * 目录抽屉里的输入框 纯数字当章号直达，其余当标题筛选。
  *
- * 用 [ReaderPalette] 而不是 App 主题色——夜色配色下主题色会给出一块亮白输入框。
+ * 外壳化：底色 / 描边 / 光标都取 [LocalTokens]，与抽屉同一套语言。
  */
 @Composable
 private fun TocJumpField(
     value: String,
     onValueChange: (String) -> Unit,
-    palette: ReaderPalette,
     modifier: Modifier = Modifier,
 ) {
+    val t = LocalTokens.current
     Row(
-        modifier = modifier
+        modifier
             .fillMaxWidth()
             .height(40.dp)
-            .border(1.dp, palette.rule)
+            .border(1.dp, t.rule, RoundedCornerShape(t.radiusChip))
             .padding(start = Space.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2687,7 +2663,7 @@ private fun TocJumpField(
                     text = "输入章号直达，或输入标题筛选",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
-                    color = palette.dim,
+                    color = t.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2696,18 +2672,17 @@ private fun TocJumpField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.text),
-                cursorBrush = SolidColor(palette.accent),
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = t.ink),
+                cursorBrush = SolidColor(t.accent),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        // BasicTextField 没有自带清空 输了三位章号再想筛标题得删三次，给个叉。
         if (value.isNotEmpty()) {
             IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(36.dp)) {
                 Icon(
                     imageVector = Icons.Filled.Close,
                     contentDescription = "清空",
-                    tint = palette.dim,
+                    tint = t.ink3,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -2721,7 +2696,6 @@ private fun TocJumpField(
 @Composable
 private fun ReaderSettingsSheet(
     prefs: ReaderPrefs,
-    palette: ReaderPalette,
     selectedThemeKey: String,
     ttsSpeaking: Boolean,
     ttsRate: Float,
@@ -2731,9 +2705,9 @@ private fun ReaderSettingsSheet(
     onTtsRate: (Float) -> Unit,
     onTtsSleep: (Int) -> Unit,
 ) {
+    val t = LocalTokens.current
     val lineValues = listOf(1.5f, 1.75f, 2.0f)
     val lineLabels = listOf("紧凑", "标准", "宽松")
-    // 旧值可能是 1.6 之类 取最接近的一档做选中态，不擅自改数据
     val lineIndex = lineValues.indices.minByOrNull { abs(lineValues[it] - prefs.lineHeight) } ?: 1
     val gapValues = listOf(0.45f, 0.75f, 1.05f)
     val gapLabels = listOf("紧凑", "标准", "宽松")
@@ -2742,15 +2716,12 @@ private fun ReaderSettingsSheet(
     val rateLabels = listOf("1x", "1.5x", "2x")
     val rateIndex = rateValues.indices.minByOrNull { abs(rateValues[it] - ttsRate) } ?: 0
 
-    // ModalBottomSheet 自带 Surface 外壳和拖拽条，这里只放内容。
-    // 高度封顶 设置项再多也只占屏幕下面一块，正文还看得见。
     val maxPanelHeight = (LocalConfiguration.current.screenHeightDp * 0.72f).dp
+    // ModalBottomSheet 自带外壳与拖拽条；这里只管内容，不再加导航栏内边距。
     Column(
         Modifier
             .heightIn(max = maxPanelHeight)
             .verticalScroll(rememberScrollState())
-            // ModalBottomSheet 的窗口自己已经避开了系统栏，这里不再加导航栏内边距，
-            // 否则底部会多出一段空隙。留一点底距纯粹是为了让最后一行不贴着边。
             .padding(bottom = Space.xxl),
     ) {
         var settingTab by remember { mutableStateOf(0) }
@@ -2759,14 +2730,15 @@ private fun ReaderSettingsSheet(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Space.gutter),
+                .padding(horizontal = Space.gutter, vertical = Space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "阅读设置",
+                text = "阅读设置",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = palette.title,
+                fontFamily = t.chromeTitleFamily,
+                color = t.ink,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -2774,7 +2746,7 @@ private fun ReaderSettingsSheet(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Space.gutter, vertical = Space.xs)
+                .padding(horizontal = Space.gutter)
                 .height(44.dp)
                 .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(Space.sm),
@@ -2785,11 +2757,7 @@ private fun ReaderSettingsSheet(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .selectable(
-                            selected = active,
-                            role = Role.Tab,
-                            onClick = { settingTab = index },
-                        ),
+                        .selectable(selected = active, role = Role.Tab, onClick = { settingTab = index }),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -2801,7 +2769,7 @@ private fun ReaderSettingsSheet(
                             text = tabTitle,
                             fontSize = 13.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) palette.accent else palette.dim,
+                            color = if (active) t.ink else t.ink3,
                             maxLines = 1,
                         )
                         Spacer(Modifier.height(Space.xxs))
@@ -2809,328 +2777,303 @@ private fun ReaderSettingsSheet(
                             Modifier
                                 .width(20.dp)
                                 .height(2.dp)
-                                .background(if (active) palette.accent else Color.Transparent),
+                                .background(if (active) t.accent else Color.Transparent),
                         )
                     }
                 }
             }
         }
         Spacer(Modifier.height(Space.xs))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(t.rule))
 
         if (settingTab == 0) {
-        // 1. 字号 14–30sp（数据模型的上限，不缩窄），步进 1
-        ReaderSheetRow(label = "字号", palette = palette) {
-            ReaderStepButton(
-                text = "A-",
-                enabled = prefs.fontSize > ReaderPrefs.MIN_FONT,
-                palette = palette,
-            ) {
-                onPrefs(
-                    prefs.copy(
-                    fontSize = (prefs.fontSize - 1f)
-                        .coerceIn(ReaderPrefs.MIN_FONT, ReaderPrefs.MAX_FONT),
-                ),
+            ReaderSheetRow(label = "字号") {
+                ReaderStepButton(
+                    text = "A-",
+                    enabled = prefs.fontSize > ReaderPrefs.MIN_FONT,
+                    onClick = {
+                        onPrefs(
+                            prefs.copy(
+                                fontSize = (prefs.fontSize - 1f)
+                                    .coerceIn(ReaderPrefs.MIN_FONT, ReaderPrefs.MAX_FONT),
+                            ),
+                        )
+                    },
+                )
+                Slider(
+                    value = prefs.fontSize,
+                    onValueChange = { v ->
+                        onPrefs(
+                            prefs.copy(
+                                fontSize = v.roundToInt().toFloat()
+                                    .coerceIn(ReaderPrefs.MIN_FONT, ReaderPrefs.MAX_FONT),
+                            ),
+                        )
+                    },
+                    valueRange = ReaderPrefs.MIN_FONT..ReaderPrefs.MAX_FONT,
+                    steps = (ReaderPrefs.MAX_FONT - ReaderPrefs.MIN_FONT).toInt() - 1,
+                    colors = SliderDefaults.colors(
+                        thumbColor = t.accent,
+                        activeTrackColor = t.accent,
+                        inactiveTrackColor = t.rule,
+                        activeTickColor = Color.Transparent,
+                        inactiveTickColor = Color.Transparent,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = Space.xs),
+                )
+                Text(
+                    text = prefs.fontSize.toInt().toString(),
+                    fontSize = 11.sp,
+                    color = t.ink3,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(24.dp),
+                )
+                ReaderStepButton(
+                    text = "A+",
+                    enabled = prefs.fontSize < ReaderPrefs.MAX_FONT,
+                    onClick = {
+                        onPrefs(
+                            prefs.copy(
+                                fontSize = (prefs.fontSize + 1f)
+                                    .coerceIn(ReaderPrefs.MIN_FONT, ReaderPrefs.MAX_FONT),
+                            ),
+                        )
+                    },
                 )
             }
-            Slider(
-                value = prefs.fontSize,
-                onValueChange = { v ->
-                    onPrefs(
-                    prefs.copy(
-                    fontSize = v.roundToInt().toFloat()
-                        .coerceIn(ReaderPrefs.MIN_FONT, ReaderPrefs.MAX_FONT),
-                ),
-                )
-            },
-                valueRange = ReaderPrefs.MIN_FONT..ReaderPrefs.MAX_FONT,
-                steps = (ReaderPrefs.MAX_FONT - ReaderPrefs.MIN_FONT).toInt() - 1,
-                colors = SliderDefaults.colors(
-                thumbColor = palette.accent,
-                activeTrackColor = palette.accent,
-                inactiveTrackColor = palette.rule,
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent,
-            ),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = Space.xs),
-            )
-            Text(
-                text = prefs.fontSize.toInt().toString(),
-                fontSize = 11.sp,
-                color = palette.dim,
-                modifier = Modifier.width(20.dp),
-            )
-            ReaderStepButton(
-                text = "A+",
-                enabled = prefs.fontSize < ReaderPrefs.MAX_FONT,
-                palette = palette,
-            ) {
-                onPrefs(
-                    prefs.copy(
-                    fontSize = (prefs.fontSize + 1f)
-                        .coerceIn(ReaderPrefs.MIN_FONT, ReaderPrefs.MAX_FONT),
-                ),
+            ReaderSheetRow(label = "字体") {
+                ReaderSegmented(
+                    options = ReaderPrefs.FONT_LABELS.values.toList(),
+                    selected = ReaderPrefs.FONT_LABELS[prefs.font] ?: ReaderPrefs.FONT_LABELS.getValue("default"),
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val key = ReaderPrefs.FONT_LABELS.entries.firstOrNull { it.value == label }?.key
+                        if (key != null) onPrefs(prefs.copy(font = key))
+                    },
                 )
             }
-        }
-
-        // 2. 字体 系统族名，缺失时回落默认；选项顺序即显示顺序
-        ReaderSheetRow(label = "字体", palette = palette) {
-            ReaderSegmented(
-                options = ReaderPrefs.FONT_LABELS.values.toList(),
-                selected = ReaderPrefs.FONT_LABELS[prefs.font]
-                ?: ReaderPrefs.FONT_LABELS.getValue("default"),
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val key = ReaderPrefs.FONT_LABELS.entries
-                        .firstOrNull { it.value == label }?.key
-                    if (key != null) onPrefs(prefs.copy(font = key))
-            },
-            )
-        }
-
-        // 3. 行距 三档，旧值取最近一档
-        ReaderSheetRow(label = "行距", palette = palette) {
-            ReaderSegmented(
-                options = lineLabels,
-                selected = lineLabels[lineIndex],
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val idx = lineLabels.indexOf(label)
-                    if (idx >= 0) onPrefs(prefs.copy(lineHeight = lineValues[idx]))
-            },
-            )
-        }
-
-        // 3b. 段间距 与行距分开，正文节奏更可控
-        ReaderSheetRow(label = "段距", palette = palette) {
-            ReaderSegmented(
-                options = gapLabels,
-                selected = gapLabels[gapIndex],
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val idx = gapLabels.indexOf(label)
-                    if (idx >= 0) onPrefs(prefs.copy(paragraphGap = gapValues[idx]))
-            },
-            )
-        }
-
-        // 3c. 页边距 同一档字号下，行宽决定了每行几个字
-        ReaderSheetRow(label = "边距", palette = palette) {
-            val idx = ReaderPrefs.MARGINS.indices
-                .minByOrNull { abs(ReaderPrefs.MARGINS[it] - prefs.margin) } ?: 1
-            ReaderSegmented(
-                options = ReaderPrefs.MARGIN_LABELS,
-                selected = ReaderPrefs.MARGIN_LABELS[idx],
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val i = ReaderPrefs.MARGIN_LABELS.indexOf(label)
-                    if (i >= 0) onPrefs(prefs.copy(margin = ReaderPrefs.MARGINS[i]))
-                },
-            )
-        }
-
-        // 3d. 字距 宋体默认偏紧，加一点气口长文更好读
-        ReaderSheetRow(label = "字距", palette = palette) {
-            val idx = ReaderPrefs.TRACKINGS.indices
-                .minByOrNull { abs(ReaderPrefs.TRACKINGS[it] - prefs.letterSpacing) } ?: 0
-            ReaderSegmented(
-                options = ReaderPrefs.TRACKING_LABELS,
-                selected = ReaderPrefs.TRACKING_LABELS[idx],
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val i = ReaderPrefs.TRACKING_LABELS.indexOf(label)
-                    if (i >= 0) onPrefs(prefs.copy(letterSpacing = ReaderPrefs.TRACKINGS[i]))
-                },
-            )
-        }
-
+            ReaderSheetRow(label = "行距") {
+                ReaderSegmented(
+                    options = lineLabels,
+                    selected = lineLabels[lineIndex],
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val idx = lineLabels.indexOf(label)
+                        if (idx >= 0) onPrefs(prefs.copy(lineHeight = lineValues[idx]))
+                    },
+                )
+            }
+            ReaderSheetRow(label = "段距") {
+                ReaderSegmented(
+                    options = gapLabels,
+                    selected = gapLabels[gapIndex],
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val idx = gapLabels.indexOf(label)
+                        if (idx >= 0) onPrefs(prefs.copy(paragraphGap = gapValues[idx]))
+                    },
+                )
+            }
+            ReaderSheetRow(label = "边距") {
+                val idx = ReaderPrefs.MARGINS.indices.minByOrNull { abs(ReaderPrefs.MARGINS[it] - prefs.margin) } ?: 1
+                ReaderSegmented(
+                    options = ReaderPrefs.MARGIN_LABELS,
+                    selected = ReaderPrefs.MARGIN_LABELS[idx],
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val i = ReaderPrefs.MARGIN_LABELS.indexOf(label)
+                        if (i >= 0) onPrefs(prefs.copy(margin = ReaderPrefs.MARGINS[i]))
+                    },
+                )
+            }
+            ReaderSheetRow(label = "字距") {
+                val idx = ReaderPrefs.TRACKINGS.indices.minByOrNull { abs(ReaderPrefs.TRACKINGS[it] - prefs.letterSpacing) } ?: 0
+                ReaderSegmented(
+                    options = ReaderPrefs.TRACKING_LABELS,
+                    selected = ReaderPrefs.TRACKING_LABELS[idx],
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val i = ReaderPrefs.TRACKING_LABELS.indexOf(label)
+                        if (i >= 0) onPrefs(prefs.copy(letterSpacing = ReaderPrefs.TRACKINGS[i]))
+                    },
+                )
+            }
         }
 
         if (settingTab == 1) {
-        // 4. 背景 用户显式挑选，色板用各方案自己的底色与正文色
-        ReaderSheetRow(label = "背景", palette = palette) {
-            Row(
-                Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(Space.xs),
-            ) {
-                listOf("paper", "white", "mint", "dark").forEach { key ->
-                    val p = ReaderPalette.of(key)
-                    PaletteSwatch(
-                        label = ReaderPalette.LABELS[key] ?: key,
-                        background = p.background,
-                        foreground = p.text,
-                        selected = selectedThemeKey == key,
-                        onClick = { onPrefs(prefs.copy(theme = key)) },
-                        modifier = Modifier.weight(1f),
-                    )
+            ReaderSheetRow(label = "背景") {
+                Row(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                ) {
+                    listOf("paper", "white", "mint", "dark").forEach { key ->
+                        val p = ReaderPalette.of(key)
+                        PaletteSwatch(
+                            label = ReaderPalette.LABELS[key] ?: key,
+                            background = p.background,
+                            foreground = p.text,
+                            selected = selectedThemeKey == key,
+                            onClick = { onPrefs(prefs.copy(theme = key)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
-        }
-
-        // 4b. 屏内亮度 只压本页窗口，退出阅读页还原系统亮度
-        ReaderSheetRow(label = "亮度", palette = palette) {
-            val idx = ReaderPrefs.BRIGHTNESSES.indices
-                .minByOrNull { abs(ReaderPrefs.BRIGHTNESSES[it] - prefs.brightness) } ?: 0
-            ReaderSegmented(
-                options = ReaderPrefs.BRIGHTNESS_LABELS,
-                selected = ReaderPrefs.BRIGHTNESS_LABELS[idx],
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val i = ReaderPrefs.BRIGHTNESS_LABELS.indexOf(label)
-                    if (i >= 0) onPrefs(prefs.copy(brightness = ReaderPrefs.BRIGHTNESSES[i]))
+            // 旧抽屉里 theme == "auto" 是不可达的；这里补上「跟随系统」。
+            ReaderToggleRow(
+                label = "跟随系统",
+                checked = prefs.theme == "auto",
+                trailing = "当前：" + (ReaderPalette.LABELS[selectedThemeKey] ?: selectedThemeKey),
+                onChange = { on ->
+                    onPrefs(prefs.copy(theme = if (on) "auto" else selectedThemeKey))
                 },
             )
-        }
-
-        // 5. 翻页 先选「怎么动」，再管「哪些手势能动」
-        ReaderSheetRow(label = "翻页", palette = palette) {
-            ReaderSegmented(
-                options = ReaderPrefs.TURN_LABELS.values.toList(),
-                selected = ReaderPrefs.TURN_LABELS[prefs.turnMode]
-                ?: ReaderPrefs.TURN_LABELS.getValue("slide"),
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val key = ReaderPrefs.TURN_LABELS.entries.firstOrNull { it.value == label }?.key
-                    if (key != null) onPrefs(prefs.copy(turnMode = key))
-            },
+            ReaderSheetRow(label = "亮度") {
+                val idx = ReaderPrefs.BRIGHTNESSES.indices.minByOrNull {
+                    abs(ReaderPrefs.BRIGHTNESSES[it] - prefs.brightness)
+                } ?: 0
+                ReaderSegmented(
+                    options = ReaderPrefs.BRIGHTNESS_LABELS,
+                    selected = ReaderPrefs.BRIGHTNESS_LABELS[idx],
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val i = ReaderPrefs.BRIGHTNESS_LABELS.indexOf(label)
+                        if (i >= 0) onPrefs(prefs.copy(brightness = ReaderPrefs.BRIGHTNESSES[i]))
+                    },
+                )
+            }
+            ReaderSheetRow(label = "翻页") {
+                ReaderSegmented(
+                    options = ReaderPrefs.TURN_LABELS.values.toList(),
+                    selected = ReaderPrefs.TURN_LABELS[prefs.turnMode] ?: ReaderPrefs.TURN_LABELS.getValue("slide"),
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val key = ReaderPrefs.TURN_LABELS.entries.firstOrNull { it.value == label }?.key
+                        if (key != null) onPrefs(prefs.copy(turnMode = key))
+                    },
+                )
+            }
+            ReaderToggleRow(
+                label = "点按左右翻页",
+                checked = prefs.tapTurn,
+                onChange = { onPrefs(prefs.copy(tapTurn = it)) },
             )
-        }
-        ReaderToggleRow(
-            label = "点按左右翻页",
-            checked = prefs.tapTurn,
-            palette = palette,
-        ) { onPrefs(prefs.copy(tapTurn = it)) }
-        ReaderToggleRow(
-            label = "音量键翻页",
-            checked = prefs.volumeTurn,
-            palette = palette,
-        ) { onPrefs(prefs.copy(volumeTurn = it)) }
-        ReaderToggleRow(
-            label = "翻页触感",
-            checked = prefs.hapticTurn,
-            palette = palette,
-        ) { onPrefs(prefs.copy(hapticTurn = it)) }
-        ReaderToggleRow(
-            label = "段首缩进",
-            checked = prefs.indent,
-            palette = palette,
-        ) { onPrefs(prefs.copy(indent = it)) }
-        ReaderToggleRow(
-            label = "显示段评",
-            checked = prefs.paragraphComments,
-            palette = palette,
-        ) { onPrefs(prefs.copy(paragraphComments = it)) }
-
+            ReaderToggleRow(
+                label = "音量键翻页",
+                checked = prefs.volumeTurn,
+                onChange = { onPrefs(prefs.copy(volumeTurn = it)) },
+            )
+            ReaderToggleRow(
+                label = "翻页触感",
+                checked = prefs.hapticTurn,
+                onChange = { onPrefs(prefs.copy(hapticTurn = it)) },
+            )
+            ReaderToggleRow(
+                label = "段首缩进",
+                checked = prefs.indent,
+                onChange = { onPrefs(prefs.copy(indent = it)) },
+            )
+            ReaderToggleRow(
+                label = "显示段评",
+                checked = prefs.paragraphComments,
+                onChange = { onPrefs(prefs.copy(paragraphComments = it)) },
+            )
         }
 
         if (settingTab == 2) {
-        // 自动滚动与常亮成对出现 这两项都是为「放下手读到睡着」准备的
-        ReaderSheetRow(label = "自动滚动", palette = palette) {
-            ReaderSegmented(
-                options = ReaderPrefs.AUTO_LABELS.values.toList(),
-                selected = ReaderPrefs.AUTO_LABELS[prefs.autoScroll] ?: "关",
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val key = ReaderPrefs.AUTO_LABELS.entries.firstOrNull { it.value == label }?.key
-                    if (key != null) onPrefs(prefs.copy(autoScroll = key))
-                },
+            ReaderSheetRow(label = "自动滚动") {
+                ReaderSegmented(
+                    options = ReaderPrefs.AUTO_LABELS.values.toList(),
+                    selected = ReaderPrefs.AUTO_LABELS[prefs.autoScroll] ?: "关",
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val key = ReaderPrefs.AUTO_LABELS.entries.firstOrNull { it.value == label }?.key
+                        if (key != null) onPrefs(prefs.copy(autoScroll = key))
+                    },
+                )
+            }
+            ReaderToggleRow(
+                label = "保持屏幕常亮",
+                checked = prefs.keepAwake,
+                onChange = { onPrefs(prefs.copy(keepAwake = it)) },
             )
-        }
-        ReaderToggleRow(
-            label = "保持屏幕常亮",
-            checked = prefs.keepAwake,
-            palette = palette,
-        ) { onPrefs(prefs.copy(keepAwake = it)) }
-
-        // 6. 听书 说明 + 受控开关（状态直接反映 ttsSpeaking）
-        ReaderSheetRow(label = "听书", palette = palette) {
-            Text(
-                text = ttsMessage.ifBlank { "后台朗读本章，锁屏可继续" },
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                color = palette.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = Space.sm),
-            )
-            Switch(
-                checked = ttsSpeaking,
-                onCheckedChange = { onTtsToggle() },
-                colors = readerSwitchColors(palette),
-            )
-        }
-        ReaderSheetRow(label = "倍速", palette = palette) {
-            ReaderSegmented(
-                options = rateLabels,
-                selected = rateLabels[rateIndex],
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onSelect = { label ->
-                    val idx = rateLabels.indexOf(label)
-                    if (idx >= 0) onTtsRate(rateValues[idx])
-            },
-            )
-        }
-        ReaderSheetRow(label = "定时", palette = palette) {
-            ReaderChip(
-                text = "15 分",
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onClick = { onTtsSleep(15) },
-            )
-            Spacer(Modifier.width(Space.sm))
-            ReaderChip(
-                text = "取消定时",
-                palette = palette,
-                modifier = Modifier.weight(1f),
-                onClick = { onTtsSleep(0) },
-            )
-        }
+            ReaderSheetRow(label = "听书") {
+                Text(
+                    text = ttsMessage.ifBlank { "后台朗读本章，锁屏可继续" },
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = t.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = Space.sm),
+                )
+                Switch(
+                    checked = ttsSpeaking,
+                    onCheckedChange = { onTtsToggle() },
+                    colors = readerSwitchColors(t),
+                )
+            }
+            ReaderSheetRow(label = "倍速") {
+                ReaderSegmented(
+                    options = rateLabels,
+                    selected = rateLabels[rateIndex],
+                    modifier = Modifier.weight(1f),
+                    onSelect = { label ->
+                        val idx = rateLabels.indexOf(label)
+                        if (idx >= 0) onTtsRate(rateValues[idx])
+                    },
+                )
+            }
+            ReaderSheetRow(label = "定时") {
+                ReaderChip(
+                    text = "15 分",
+                    modifier = Modifier.weight(1f),
+                    onClick = { onTtsSleep(15) },
+                )
+                Spacer(Modifier.width(Space.sm))
+                ReaderChip(
+                    text = "取消定时",
+                    modifier = Modifier.weight(1f),
+                    onClick = { onTtsSleep(0) },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun readerSwitchColors(palette: ReaderPalette) = SwitchDefaults.colors(
-    checkedThumbColor = palette.background,
-    checkedTrackColor = palette.accent,
-    checkedBorderColor = palette.accent,
-    uncheckedThumbColor = palette.dim,
-    uncheckedTrackColor = palette.background,
-    uncheckedBorderColor = palette.rule,
+private fun readerSwitchColors(t: ThemeTokens) = SwitchDefaults.colors(
+    checkedThumbColor = t.onAccent,
+    checkedTrackColor = t.accent,
+    checkedBorderColor = t.accent,
+    uncheckedThumbColor = t.ink3,
+    uncheckedTrackColor = t.surface,
+    uncheckedBorderColor = t.rule,
 )
 
-/** 设置行 左 13sp 标签（固定 52dp 列），右控件。整行高 ≥48dp。 */
+/** 设置行 左标签（固定列宽），右控件。行高按设计稿取 42dp（云台）/ 40dp（墨白）。 */
 @Composable
 private fun ReaderSheetRow(
     label: String,
-    palette: ReaderPalette,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val t = LocalTokens.current
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = t.chromeSheetRowHeight())
             .padding(horizontal = Space.gutter, vertical = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            fontSize = 13.sp,
-            color = palette.text,
-            modifier = Modifier.width(52.dp),
+            fontSize = t.chromeLabelSize(),
+            color = t.ink2,
+            modifier = Modifier.width(t.chromeLabelWidth()),
         )
         content()
     }
@@ -3140,61 +3083,80 @@ private fun ReaderSheetRow(
 private fun ReaderToggleRow(
     label: String,
     checked: Boolean,
-    palette: ReaderPalette,
     onChange: (Boolean) -> Unit,
+    trailing: String? = null,
 ) {
+    val t = LocalTokens.current
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = t.chromeSheetRowHeight())
             .clickable { onChange(!checked) }
             .padding(horizontal = Space.gutter, vertical = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            fontSize = 13.sp,
-            color = palette.text,
-            modifier = Modifier.weight(1f),
+            fontSize = t.chromeLabelSize(),
+            color = t.ink2,
+            modifier = Modifier.width(t.chromeLabelWidth()),
         )
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = readerSwitchColors(palette),
-        )
+        if (trailing != null) {
+            Text(
+                text = trailing,
+                fontSize = 12.sp,
+                color = t.ink3,
+                maxLines = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = Space.sm),
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        Switch(checked = checked, onCheckedChange = onChange, colors = readerSwitchColors(t))
     }
 }
 
-/** 分段控制 抽屉内需要 palette 着色与 48dp 触控高度，故不复用外壳版本。 */
+/** 分段控制 抽屉内需要令牌着色与固定触控高度，故不复用外壳版本。 */
 @Composable
 private fun ReaderSegmented(
     options: List<String>,
     selected: String,
-    palette: ReaderPalette,
     modifier: Modifier = Modifier,
     onSelect: (String) -> Unit,
 ) {
+    val t = LocalTokens.current
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
         options.forEach { label ->
             val on = label == selected
+            // 云台：选中 = 强调色淡底 + 强调色描边；墨白：选中 = 墨底反白字（衬线稿的 seg-mini）。
+            val fill = when {
+                !on -> Color.Transparent
+                t.serifDisplay -> t.ink
+                else -> t.accentBg
+            }
+            val stroke = if (on) (if (t.serifDisplay) t.ink else t.accent) else t.rule
+            val fg = when {
+                !on -> t.ink3
+                t.serifDisplay -> t.onAccent
+                else -> t.accent
+            }
             Box(
                 Modifier
                     .weight(1f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(Radius.sm))
-                    .background(if (on) palette.accent.copy(alpha = 0.12f) else Color.Transparent)
-                    .border(
-                        1.dp,
-                        if (on) palette.accent else palette.rule,
-                        RoundedCornerShape(Radius.sm),
-                    )
+                    .height(t.chromeControlHeight())
+                    .clip(RoundedCornerShape(t.radiusChip))
+                    .background(fill)
+                    .border(1.dp, stroke, RoundedCornerShape(t.radiusChip))
                     .clickable { onSelect(label) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
                     fontSize = 12.sp,
-                    color = if (on) palette.accent else palette.dim,
+                    fontWeight = if (on && t.serifDisplay) FontWeight.SemiBold else FontWeight.Normal,
+                    color = fg,
                     maxLines = 1,
                 )
             }
@@ -3206,46 +3168,38 @@ private fun ReaderSegmented(
 private fun ReaderStepButton(
     text: String,
     enabled: Boolean,
-    palette: ReaderPalette,
     onClick: () -> Unit,
 ) {
+    val t = LocalTokens.current
     Box(
         Modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(Radius.sm))
-            .background(if (enabled) palette.rule.copy(alpha = 0.6f) else Color.Transparent)
+            .size(40.dp)
+            .clip(RoundedCornerShape(t.radiusChip))
+            .background(if (enabled) t.raised else Color.Transparent)
+            .border(1.dp, t.rule, RoundedCornerShape(t.radiusChip))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            fontSize = 14.sp,
-            color = if (enabled) palette.text else palette.dim,
-        )
+        Text(text = text, fontSize = 14.sp, color = if (enabled) t.ink else t.ink3)
     }
 }
 
 @Composable
 private fun ReaderChip(
     text: String,
-    palette: ReaderPalette,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val t = LocalTokens.current
     Box(
         modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(Radius.sm))
-            .border(1.dp, palette.rule, RoundedCornerShape(Radius.sm))
+            .height(t.chromeControlHeight())
+            .clip(RoundedCornerShape(t.radiusChip))
+            .border(1.dp, t.rule, RoundedCornerShape(t.radiusChip))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            fontSize = 12.sp,
-            color = palette.text,
-            maxLines = 1,
-        )
+        Text(text = text, fontSize = 12.sp, color = t.ink, maxLines = 1)
     }
 }
 
@@ -3302,5 +3256,93 @@ internal object ReaderProgress {
     fun paragraphOf(listIndex: Int, paragraphs: Int): Int {
         if (paragraphs <= 0) return 0
         return (listIndex - 1).coerceIn(0, paragraphs - 1)
+    }
+}
+
+/* ================================================================== *
+ * 外壳化 chrome 尺度
+ *
+ * 两套设计稿只差尺度与字族，不差结构：抽成 [ThemeTokens] 的扩展函数，
+ * 布局里按 `serifDisplay` 取值，绝不按主题复制两份布局。
+ * 这些都是**普通函数**（不是 @Composable），所以可以在任何地方调用；
+ * 圆角也从 [ThemeTokens] 的字段直取，绕开 [Radius] 的 @Composable getter。
+ * ================================================================== */
+
+/** 顶栏高度 云台 44dp / 墨白 48dp。 */
+private fun ThemeTokens.chromeTopBarHeight(): Dp = if (serifDisplay) 48.dp else 44.dp
+
+/** 底栏高度 云台 60dp / 墨白 64dp。 */
+private fun ThemeTokens.chromeBottomBarHeight(): Dp = if (serifDisplay) 64.dp else 60.dp
+
+/** 抽屉行高 云台 42dp / 墨白 40dp。 */
+private fun ThemeTokens.chromeSheetRowHeight(): Dp = if (serifDisplay) 40.dp else 42.dp
+
+/** 抽屉内控件（分段 / 芯片）高度 云台 36dp / 墨白 30dp。 */
+private fun ThemeTokens.chromeControlHeight(): Dp = if (serifDisplay) 30.dp else 36.dp
+
+/** chrome 主标题字号 云台 14sp / 墨白 13sp。 */
+private fun ThemeTokens.chromeTitleSize(): TextUnit = if (serifDisplay) 13.sp else 14.sp
+
+/** 抽屉行标签字号 云台 13sp / 墨白 12sp。 */
+private fun ThemeTokens.chromeLabelSize(): TextUnit = if (serifDisplay) 12.sp else 13.sp
+
+/** 抽屉行标签列宽 云台 52dp / 墨白 44dp。 */
+private fun ThemeTokens.chromeLabelWidth(): Dp = if (serifDisplay) 44.dp else 52.dp
+
+/** chrome 标题字族 墨白用衬线，云台用无衬线。 */
+private val ThemeTokens.chromeTitleFamily: FontFamily
+    get() = if (serifDisplay) Serif else Sans
+
+/**
+ * 阅读页脚 本章进度 + 章序号/总章数 + 时钟。
+ *
+ * 页脚压在正文上，所以**颜色跟阅读底色**（[ReaderPalette]）——内文底色不跟外壳主题；
+ * 几何（高度 / 内边距）与数字排版（等宽数字）跟外壳令牌。
+ * 三个数字全部来自真实状态：章内段落偏移 / 本章段数、章节表下标、ReaderClock。
+ */
+@Composable
+private fun ReaderFooter(
+    chapterPercent: Float,
+    chapterOrdinal: Int,
+    chaptersTotal: Int,
+    clock: String,
+    palette: ReaderPalette,
+    modifier: Modifier = Modifier,
+) {
+    val t = LocalTokens.current
+    val numStyle = TextStyle(
+        fontFamily = Sans,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        fontFeatureSettings = "tnum",
+    )
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(if (t.serifDisplay) 28.dp else 20.dp)
+            .padding(horizontal = ReaderMetrics.textGutter),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "${(chapterPercent * 100).toInt()}%",
+            style = numStyle,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.text,
+        )
+        if (t.serifDisplay) {
+            Text(text = " 本章进度", fontSize = 11.sp, color = palette.dim)
+        }
+        Spacer(Modifier.weight(1f))
+        Text(text = clock, style = numStyle, color = palette.dim)
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = "$chapterOrdinal / $chaptersTotal",
+            style = numStyle,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.text,
+        )
+        if (t.serifDisplay) {
+            Text(text = " 章", fontSize = 11.sp, color = palette.dim)
+        }
     }
 }

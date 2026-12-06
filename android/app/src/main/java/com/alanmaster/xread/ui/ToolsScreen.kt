@@ -26,11 +26,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Downloading
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Storage
@@ -42,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -69,6 +72,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alanmaster.xread.data.Book
+import com.alanmaster.xread.data.AppTheme
+import com.alanmaster.xread.data.DarkMode
 import com.alanmaster.xread.data.DownloadPolicy
 import com.alanmaster.xread.data.DownloadState
 import com.alanmaster.xread.data.GoalMath
@@ -76,6 +81,7 @@ import com.alanmaster.xread.data.OfflineRepo
 import com.alanmaster.xread.data.ReadingGoal
 import com.alanmaster.xread.data.ReadingReminder
 import com.alanmaster.xread.data.ReplaceRule
+import com.alanmaster.xread.data.ThemePrefs
 import com.alanmaster.xread.data.ZLibraryBook
 import com.alanmaster.xread.data.ZLibrarySession
 import org.json.JSONObject
@@ -91,7 +97,7 @@ internal fun formatBytes(bytes: Long): String {
 }
 
 /** 「我的」页分组 总览只放入口，具体区块按组进入独立子页。 */
-enum class ToolsPage { Overview, Downloads, Reading, Content, Backup, ZLibrary }
+enum class ToolsPage { Overview, Downloads, Reading, Content, Backup, Appearance, ZLibrary }
 
 @Composable
 private fun ToolsOverview(onPage: (ToolsPage) -> Unit) {
@@ -124,6 +130,12 @@ private fun ToolsOverview(onPage: (ToolsPage) -> Unit) {
             title = "备份与恢复",
             hint = "导入导出、自动备份、WebDAV 同步",
             onClick = { onPage(ToolsPage.Backup) },
+        )
+        ToolsEntryCard(
+            icon = Icons.Filled.Palette,
+            title = "外观与主题",
+            hint = "主题与明暗，切换后立即生效",
+            onClick = { onPage(ToolsPage.Appearance) },
         )
     }
 }
@@ -232,6 +244,8 @@ fun ToolsScreen(
     onBack: (() -> Unit)? = null,
     page: ToolsPage = ToolsPage.Overview,
     onPage: (ToolsPage) -> Unit = {},
+    themePrefs: ThemePrefs = ThemePrefs(),
+    onThemePrefs: (ThemePrefs) -> Unit = {},
     onSettings: () -> Unit = {},
     zlibResults: List<ZLibraryBook> = emptyList(),
     zlibLoading: Boolean = false,
@@ -270,6 +284,9 @@ fun ToolsScreen(
     var confirmClear by remember { mutableStateOf(false) }
     var confirmImport by remember { mutableStateOf(false) }
     var remindTimeOpen by remember { mutableStateOf(false) }
+    // 外观：两行都是「标题 + 当前状态 + ›」，点开才弹选项
+    var themePickerOpen by remember { mutableStateOf(false) }
+    var darkPickerOpen by remember { mutableStateOf(false) }
     var ruleText by remember(rules) {
         mutableStateOf(rules.joinToString("\n") {
             (if (it.regex) "/${it.pattern}/" else it.pattern) + " => " + it.replacement
@@ -311,6 +328,7 @@ fun ToolsScreen(
         ToolsPage.Reading -> "阅读管理"
         ToolsPage.Content -> "内容与朗读"
         ToolsPage.Backup -> "备份与恢复"
+        ToolsPage.Appearance -> "外观与主题"
         ToolsPage.ZLibrary -> "Z-Library 电子书"
     }
     val pageSubtitle = when (page) {
@@ -319,6 +337,7 @@ fun ToolsScreen(
         ToolsPage.Reading -> "目标、统计、回顾与每日提醒"
         ToolsPage.Content -> "正文替换、书摘与朗读"
         ToolsPage.Backup -> "导入导出、自动备份与 WebDAV"
+        ToolsPage.Appearance -> "主题与明暗，切换后立即生效"
         ToolsPage.ZLibrary -> if (zlibSession == null) "未登录 只能搜索" else "已登录"
     }
     val backAction: (() -> Unit)? = if (page == ToolsPage.Overview) {
@@ -367,6 +386,15 @@ fun ToolsScreen(
 
             if (page == ToolsPage.Overview) {
                 item { ToolsOverview(onPage) }
+            }
+            if (page == ToolsPage.Appearance) {
+                item {
+                    AppearanceSection(
+                        prefs = themePrefs,
+                        onPickTheme = { themePickerOpen = true },
+                        onPickDark = { darkPickerOpen = true },
+                    )
+                }
             }
             if (page == ToolsPage.Downloads) {
 
@@ -1328,6 +1356,31 @@ fun ToolsScreen(
         )
     }
 
+    if (themePickerOpen) {
+        ChoiceDialog(
+            title = "主题",
+            options = AppTheme.values().map { it.label to it.hint },
+            selectedIndex = AppTheme.values().indexOf(themePrefs.theme),
+            onPick = { i ->
+                onThemePrefs(themePrefs.copy(theme = AppTheme.values()[i]))
+                themePickerOpen = false
+            },
+            onDismiss = { themePickerOpen = false },
+        )
+    }
+    if (darkPickerOpen) {
+        ChoiceDialog(
+            title = "明暗",
+            options = DarkMode.values().map { it.label to "" },
+            selectedIndex = DarkMode.values().indexOf(themePrefs.darkMode),
+            onPick = { i ->
+                onThemePrefs(themePrefs.copy(darkMode = DarkMode.values()[i]))
+                darkPickerOpen = false
+            },
+            onDismiss = { darkPickerOpen = false },
+        )
+    }
+
     if (confirmImport) {
         AlertDialog(
             onDismissRequest = { confirmImport = false },
@@ -1714,4 +1767,156 @@ private fun BackupChip(label: String, active: Boolean, onClick: () -> Unit) {
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }
+}
+
+/**
+ * 外观子页。
+ *
+ * 两行都是「标题 + 当前状态副标题 + ›」，整行点开才弹选项，
+ * 行内不放切换控件 —— 与其它设置行保持同一套交互。
+ */
+@Composable
+private fun AppearanceSection(
+    prefs: ThemePrefs,
+    onPickTheme: () -> Unit,
+    onPickDark: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.gutter, vertical = Space.md),
+        verticalArrangement = Arrangement.spacedBy(Space.sm),
+    ) {
+        Surface(
+            Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(Radius.none),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                AppearanceRow(
+                    icon = Icons.Filled.Palette,
+                    title = "主题",
+                    value = prefs.theme.label + " · " + prefs.theme.hint,
+                    onClick = onPickTheme,
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 46.dp)
+                        .height(1.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+                AppearanceRow(
+                    icon = Icons.Filled.DarkMode,
+                    title = "明暗",
+                    value = prefs.darkMode.label,
+                    onClick = onPickDark,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    value: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick, role = Role.Button)
+            .padding(horizontal = Space.card, vertical = Space.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(start = Space.md, end = Space.md),
+        ) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = value,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = Space.xs),
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/** 单选弹窗：标题 + 选项（可带一行说明）+ 取消。 */
+@Composable
+private fun ChoiceDialog(
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedIndex: Int,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                options.forEachIndexed { i, option ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(onClick = { onPick(i) }, role = Role.RadioButton)
+                            .padding(vertical = Space.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = i == selectedIndex, onClick = { onPick(i) })
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .padding(start = Space.sm),
+                        ) {
+                            Text(
+                                text = option.first,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (option.second.isNotEmpty()) {
+                                Text(
+                                    text = option.second,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = Space.xxs),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,7 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,24 +24,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,8 +50,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,53 +65,62 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alanmaster.xread.data.AppTheme
 import com.alanmaster.xread.data.Book
 import com.alanmaster.xread.data.BookComment
 import com.alanmaster.xread.data.Chapter
 import com.alanmaster.xread.data.DownloadState
-import com.alanmaster.xread.data.ReadCountFormat
 import com.alanmaster.xread.data.Mark
+import com.alanmaster.xread.data.ReadCountFormat
 import com.alanmaster.xread.data.ShelfItem
 
 /**
- * 书籍详情页。
+ * 书籍详情页（云台 / 墨白双主题）。
  *
- * v3 层级 **纸色带 + 封面 / 书名 / 作者 / 简介（同一头部块）→ 三列数字块 → 标签行 →
- * 同行主次操作（我的标记默认折叠成一行）→ 书评横向卡片流 → 内容**。
+ * 一套布局 + 主题感知部件，两套设计稿（docs/ui-v4/B-console/src/04-detail.html、
+ * docs/ui-v4/C-ink/src/04-detail.html）共用同一个 [DetailScreen]，只在部件内部按
+ * [LocalAppTheme] 切形态，**绝不按主题复制两份屏幕**。
  *
- * 硬约束
- * - 简介紧贴书名与作者，和封面同处一个头部块 不再单独占一节把首屏往下推；
- *   上游 &#10; / <br> / &nbsp; 先折成单行再按 3 行截断，展开 / 收起保留全文；
- * - 「我的标记」默认只留一行摘要（状态 / 星级 / 标签数 + 展开箭头），点开才露出
- *   状态 chips / 星级 / 标签编辑；整行 ≥48dp 按钮语义，三项数据操作与弹窗一个不丢；
- * - 「继续阅读 / 开始阅读」与「加入 / 移出书架」并排同一行 主按钮实心 56dp、
- *   次按钮描边 56dp，两件事是同一层决策，不再竖排占掉首屏；
- *   下载 / 前 20 章 / 目录 / 书评 / 听书 / 作者仍收在顶栏「更多」菜单，
- *   但书评在页面上是可左右滑动的真实短评卡片流，末尾接「查看全部」；
- * - 评分 / 字数 / 章数拆成三列数字块（[MetaStat] + [MetaStatDivider]），
- *   分类是字符串标签不是数字，放进下面的标签行；
- * - 目录预览默认只列前 10 章名称（[TocPreviewCount]），其余走「查看全部」；
- *   锁定章用 [androidx.compose.material.icons.Icons.Filled.Lock] 表示，不用 emoji。
+ * 层级：顶栏 → hero（封面 + 书名 / 作者 / 标签 / 评分）→ 概览数字条（[OverviewStats]）→
+ * 简介 → 最新章节 + 目录入口 → 行动区（云台底部固定栏 / 墨白同行三按钮）→
+ * 书评横向卡片流 → 相关推荐 → 目录预览。
  *
- * `resumeChapterId` / `resumeParagraph` 的语义不变
- * 续读目标章 = 上次读到的章，找不到才退回第一章，绝不因为进详情页就覆盖进度。
+ * 硬约束（只画有数据源的东西）
+ * - 概览数字条只有三格：在读（[Book.readCount]）/ 章数（[Book.chapterCount]）/
+ *   字数（[Book.wordCount]），任一为 0 就不画那一格；
+ * - 最新章节只显示 [Book.latestChapterTitle]，**没有章节更新时间，不编时间**；
+ * - 书评卡只消费 [BookComment] 的真实字段（昵称 / 正文 / 评分 / 赞 / 回复 / 时间），
+ *   **不画「段评 · 第 N 段」定位文案**，计数只显示 [reviewTotal]；
+ * - 没有同类接口，「同类 · 东方仙侠」整条不画。
+ *
+ * `resumeChapterId` / `resumeParagraph` 的语义不变：续读目标章 = 上次读到的章，
+ * 找不到才退回第一章，绝不因为进详情页就覆盖进度。
  */
 /** 目录预览默认只列前 10 章名称，其余进目录页。 */
 private const val TocPreviewCount = 10
 
 /** 详情只横滑展示前几条短评，完整列表仍走书评页，避免 LazyRow 扛整包评论。 */
 private const val ReviewPreviewCount = 6
-private val ReviewCardWidth = 260.dp
+
+/** 简介超过这个字数才给「展开 / 收起」，短简介不给一个没用的按钮。 */
+private const val DescriptionFoldThreshold = 80
+
+/** 书评卡高度两套设计稿一致（云台 214 宽 / 墨白 232 宽）。 */
 private val ReviewCardHeight = 124.dp
+private val ConsoleReviewCardWidth = 214.dp
+private val InkReviewCardWidth = 232.dp
 private val ReviewAllCardWidth = 160.dp
+
 @Composable
 fun DetailScreen(
     book: Book,
@@ -141,32 +154,46 @@ fun DetailScreen(
     reviewsLoading: Boolean = false,
     onLoadReviews: (String) -> Unit = {},
 ) {
-    // 上游 related 常只回 1–2 本（且可能含当前书的听书版 同 id 不同标题）。
-    // 去重口径必须与列表 key 一致——都按 bookId，否则同一 id 会生成两个 key 崩溃。
-    val recommendations = remember(related, book.bookId) {
-        related.filter { it.bookId.isNotBlank() && it.bookId != book.bookId }
-            .distinctBy { it.bookId }
-    }
-    var descExpanded by remember(book.bookId) { mutableStateOf(false) }
+    val ink = LocalAppTheme.current == AppTheme.INK
+    val scheme = MaterialTheme.colorScheme
+    var descExpanded by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    // 移出书架会一并删掉这本书的分组与「已读到第几章」基线（LocalLibrary.remove 是整条移除），
-    // 误触后重新加入也拿不回来，所以必须先问一句。
-    var confirmRemove by remember(book.bookId) { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
 
-    // 卡片流要显示真实短评 复用书评页的 loadComments，不复制数据、不新增接口。
-    // 按 bookId 触发，切书时重取；loadComments 自己会按当前书守卫迟到响应。
-    LaunchedEffect(book.bookId) {
-        if (book.bookId.isNotBlank()) onLoadReviews(book.bookId)
+    // 去重口径必须与下面 LazyRow 的 key 一致：同 id 出现两次会让 LazyRow 崩。
+    val recommendations = remember(related, book.bookId) {
+        related.filter { it.bookId.isNotBlank() && it.bookId != book.bookId }.distinctBy { it.bookId }
+    }
+    LaunchedEffect(book.bookId) { if (book.bookId.isNotBlank()) onLoadReviews(book.bookId) }
+
+    val mine = download.running && download.bookId == book.bookId
+    val resume = remember(chapters, resumeChapterId) {
+        chapters.firstOrNull { it.id == resumeChapterId } ?: chapters.firstOrNull()
+    }
+    val resumeIndex = chapters.indexOfFirst { it.id == resumeChapterId }
+    val hasProgress = resumeChapterId.isNotEmpty() && resumeIndex >= 0
+    val readLabel = if (hasProgress) "继续阅读" else "开始阅读"
+    val spokenLabel = if (hasProgress && resumeParagraph > 0) {
+        "继续阅读，上次读到第 ${resumeIndex + 1} 章"
+    } else {
+        readLabel
     }
 
-    // 下载按钮只反映「本书」的下载状态，避免 A 书下载中在 B 书里显示「取消」
-    val mine = download.running && download.bookId == book.bookId
+    // 概览数字条只放真实字段；为空就不画那一格（OverviewStats 自己也会跳过空列表）。
+    val overview = remember(book.bookId, book.readCount, book.chapterCount, book.wordCount) {
+        buildList {
+            if (book.readCount > 0L) add(ReadCountFormat.short(book.readCount) to "在读")
+            if (book.chapterCount > 0) add("${book.chapterCount} 章" to "章数")
+            if (book.wordCount > 0L) add(wordCountLabel(book.wordCount) to "字数")
+        }
+    }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = scheme.background,
         topBar = {
             DetailTopBar(
                 book = book,
+                ink = ink,
                 menuOpen = menuOpen,
                 onMenuOpenChange = { menuOpen = it },
                 onBack = onBack,
@@ -174,307 +201,167 @@ fun DetailScreen(
                 onToc = onOpenToc,
                 onReviews = onOpenReviews,
                 onAudio = onOpenAudio,
-                onAuthor = { onOpenAuthor(book.authorId) },
+                onAuthor = { onOpenAuthor(book.author) },
                 onDownload = { onDownload(0) },
                 onDownloadFirst = { onDownload(20) },
                 onCancel = onCancel,
                 downloading = mine,
             )
         },
+        bottomBar = {
+            // 云台：底部固定行动栏。墨白：行动区在正文流里（见下面 acts 项），不给底栏。
+            if (!ink) {
+                Surface(color = scheme.surface, contentColor = scheme.onSurface) {
+                    DetailActions(
+                        inShelf = inShelf,
+                        readLabel = readLabel,
+                        spokenLabel = spokenLabel,
+                        canRead = resume != null,
+                        onRead = { resume?.let(onRead) },
+                        onShelf = { if (inShelf) confirmRemove = true else onShelf() },
+                        onAudio = onOpenAudio,
+                        buttonHeight = 42.dp,
+                        readWeight = 1.4f,
+                        listenIconBlock = true,
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(horizontal = Space.gutter, vertical = Space.sm),
+                    )
+                }
+            }
+        },
     ) { padding ->
         LazyColumn(
-            Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(bottom = Space.navFloat),
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(bottom = if (ink) Space.navFloat else Space.md),
         ) {
-            /* ---------- 头部 封面 + 书名/作者 + 简介，同一个 item ---------- */
-            item {
-                Column(Modifier.fillMaxWidth()) {
-                    DetailCoverSection(book = book)
-                    Column(Modifier.padding(horizontal = Space.gutter)) {
-                        Text(
-                            text = book.title,
-                            fontSize = 22.sp,
-                            lineHeight = 30.sp,
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        val byline = listOfNotNull(
-                            book.author.takeIf { it.isNotBlank() },
-                            book.category.takeIf { it.isNotBlank() },
-                        ).joinToString(" ")
-                        if (byline.isNotEmpty()) {
-                            Text(
-                                text = byline,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = Space.xs),
-                            )
-                        }
-                        // 简介与封面、书名同块 上游常带 &#10; / <br> / &nbsp;，
-                        // 折成单行再按 3 行截断，展开后给全文。
-                        val intro = bookDescription(book.description)
-                        if (intro.isNotEmpty()) {
-                            Text(
-                                text = intro,
-                                fontSize = 13.sp,
-                                lineHeight = 21.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = if (descExpanded) Int.MAX_VALUE else 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = Space.sm),
-                            )
-                            if (intro.length > 60) {
-                                TextButton(
-                                    onClick = { descExpanded = !descExpanded },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                    contentPadding = PaddingValues(horizontal = Space.xs),
-                                ) {
-                                    Text(
-                                        if (descExpanded) "收起" else "展开",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    DividerLine(
-                        Modifier.padding(
-                            start = Space.gutter,
-                            top = Space.md,
-                            end = Space.gutter,
-                        ),
+            item(key = "hero") { DetailHero(book = book, ink = ink) }
+
+            if (overview.isNotEmpty()) {
+                item(key = "overview") {
+                    // 云台：带发丝线边框的数字条；墨白：设计稿里只有列间竖线，没有卡片框，
+                    // 边框色传 bg 让它融进纸面，数值用更大的数字骨架字号。
+                    val t = LocalTokens.current
+                    OverviewStats(
+                        items = overview,
+                        modifier = Modifier.padding(horizontal = Space.gutter),
+                        borderColor = if (ink) t.bg else null,
+                        valueStyle = if (ink) MaterialTheme.typography.displaySmall else null,
                     )
                 }
             }
 
-            /* -------------------- 三列数字块 -------------------- */
-            // 评分 / 字数 / 章数 三列等宽数字块，竖发丝线分隔。
-            // 分类是字符串不是数字，放到下面的标签行。
-            item {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Space.gutter, vertical = Space.lg),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // 三个数字都来自真实字段 在读人数（榜单接口会给）、
-                    // 章数（目录）、字数（详情接口）。缺哪个就显示「—」。
-                    MetaStat(
-                        value = if (book.readCount > 0) ReadCountFormat.short(book.readCount) else "—",
-                        label = "在读",
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetaStatDivider()
-                    MetaStat(
-                        value = if (chapters.isNotEmpty()) "${chapters.size}" else "—",
-                        label = "章数",
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetaStatDivider()
-                    MetaStat(
-                        // 与左边「在读」用同一个格式化器，否则一栏「59.7 万」、
-                        // 一栏「59 万字」，同一屏幕上两套口径。
-                        value = if (book.wordCount > 0) ReadCountFormat.short(book.wordCount) + "字" else "—",
-                        label = "字数",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+            item(key = "tagrow") { DetailTagRow(book = book, ink = ink) }
+
+            item(key = "intro") {
+                DetailIntro(
+                    raw = book.description,
+                    ink = ink,
+                    expanded = descExpanded,
+                    onToggle = { descExpanded = !descExpanded },
+                )
             }
 
-            /* -------------------- 标签行 -------------------- */
-            item {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Space.gutter),
-                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                ) {
-                    // 标签只放「数字块里没说过」的东西 分类、连载状态、评分。
-                    // 章数/字数已经在上面三列里，重复印一遍只会让人怀疑哪个才是准的。
-                    if (book.category.isNotBlank()) {
-                        Tag(book.category, emphasized = true)
-                    }
-                    statusLabel(book.status)?.let { Tag(it) }
-                    if (book.score.isNotBlank()) {
-                        Tag("${book.score} 分")
-                    }
-                }
+            item(key = "latest") {
+                DetailLatestBlock(
+                    latestTitle = book.latestChapterTitle,
+                    chapterCount = chapters.size,
+                    ink = ink,
+                    onOpenToc = onOpenToc,
+                )
             }
 
-            /* -------------------- 主行动 -------------------- */
-            item {
-                // 续读目标 上次读到的章，找不到才退回第一章。
-                // 旧实现固定 chapters.first()，读到第 50 章回详情页点「开始阅读」
-                // 会把唯一一条进度覆盖成第 1 章。
-                val resume = remember(chapters, resumeChapterId) {
-                    chapters.firstOrNull { it.id == resumeChapterId } ?: chapters.firstOrNull()
-                }
-                val resumeIndex = chapters.indexOfFirst { it.id == resumeChapterId }
-                val hasProgress = resumeChapterId.isNotEmpty() && resumeIndex >= 0
-                val label = if (hasProgress) "继续阅读" else "开始阅读"
-                // 同行后按钮里放不下「  第 N 章」，完整进度交给读屏播报。
-                val spokenLabel = if (hasProgress && resumeParagraph > 0) {
-                    "继续阅读，上次读到第 ${resumeIndex + 1} 章"
-                } else label
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Space.gutter, vertical = Space.lg),
-                ) {
-                    // 「继续阅读」与「加入 / 移出书架」并排 两件事是同一层决策，
-                    // 竖排成两行会把书评与目录都挤到首屏之外。
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                        verticalAlignment = Alignment.CenterVertically,
+            if (ink) {
+                item(key = "acts") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Space.gutter, vertical = Space.sm),
+                        verticalArrangement = Arrangement.spacedBy(Space.sm),
                     ) {
-                        // 唯一主操作 实心，56dp。
-                        Button(
-                            onClick = { resume?.let(onRead) },
-                            enabled = resume != null,
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .height(56.dp)
-                                .semantics { contentDescription = spokenLabel },
-                            shape = RoundedCornerShape(Radius.sm),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                        ) {
+                        DetailActions(
+                            inShelf = inShelf,
+                            readLabel = readLabel,
+                            spokenLabel = spokenLabel,
+                            canRead = resume != null,
+                            onRead = { resume?.let(onRead) },
+                            onShelf = { if (inShelf) confirmRemove = true else onShelf() },
+                            onAudio = onOpenAudio,
+                            buttonHeight = 52.dp,
+                            readWeight = 1f,
+                            listenIconBlock = false,
+                        )
+                        if (hasProgress) {
                             Text(
-                                label,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "上次读到第 ${resumeIndex + 1} 章",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ink3,
                             )
                         }
-                        // 次操作 描边，与主按钮等高 56dp。
-                        // 文案写「移出书架」而不是「已在书架」 后者读起来像状态标签，
-                        // 点下去却会把书从书架删掉，用户不知道这一下是破坏性的。
-                        SecondaryButton(
-                            text = if (inShelf) "移出书架" else "加入书架",
-                            onClick = { if (inShelf) confirmRemove = true else onShelf() },
-                            modifier = Modifier.weight(1f),
-                            height = 56.dp,
-                        )
-                    }
-                    // 进度落点单独写成一行小字，信息不丢，按钮也不折行。
-                    if (hasProgress) {
-                        Text(
-                            text = "上次读到第 ${resumeIndex + 1} 章",
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = Space.xs),
-                        )
-                    }
-                    // 标记只在架内出现 不在书架的书没有「我读到哪一步」这回事，
-                    // 先让人把书收进来，标记才有落点。
-                    if (inShelf) {
-                        ShelfMarkBlock(
-                            status = shelfStatus,
-                            rating = shelfRating,
-                            tags = shelfTags,
-                            onSetStatus = onSetStatus,
-                            onSetRating = onSetRating,
-                            onSetTags = onSetTags,
-                            modifier = Modifier.padding(top = Space.md),
-                        )
+                        if (inShelf) {
+                            ShelfMarkBlock(
+                                status = shelfStatus,
+                                rating = shelfRating,
+                                tags = shelfTags,
+                                onSetStatus = onSetStatus,
+                                onSetRating = onSetRating,
+                                onSetTags = onSetTags,
+                            )
+                        }
                     }
                 }
             }
 
-            /* -------------------- 读者书评 横向卡片流 -------------------- */
-            item {
-                ReviewCarousel(
+            item(key = "reviews") {
+                ReviewSection(
                     reviews = reviews,
                     reviewTotal = reviewTotal,
                     reviewsLoading = reviewsLoading,
+                    ink = ink,
                     onOpenReviews = onOpenReviews,
                 )
             }
 
             if (download.message.isNotEmpty()) {
-                item {
+                item(key = "download") {
                     Text(
-                        "${download.message} ${if (download.total > 0) "${download.done}/${download.total}" else ""}",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = download.message + if (download.total > 0) " ${download.done}/${download.total}" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = Space.gutter, vertical = Space.xs),
                     )
                 }
             }
 
-            /* -------------------- 相关推荐 -------------------- */
-            // 相关推荐放在目录之前 目录动辄上千章，放后面等于看不见。
             if (recommendations.isNotEmpty()) {
-                item { SectionHeader("相关推荐", "${recommendations.size} 本") }
-                item {
+                item(key = "related-head") {
+                    SectionHeader(title = "相关推荐", hint = "${recommendations.size} 本")
+                }
+                item(key = "related-row") {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = Space.gutter),
                         horizontalArrangement = Arrangement.spacedBy(Space.md),
                     ) {
                         items(recommendations, key = { it.bookId }) { r ->
-                            Box(Modifier.width(100.dp)) {
-                                BookCard(r, onClick = { onOpenRelated(r) })
-                            }
+                            Box(Modifier.width(100.dp)) { BookCard(r, onClick = { onOpenRelated(r) }) }
                         }
                     }
                 }
             }
 
-            /* -------------------- 目录预览 -------------------- */
-            item {
-                TocHeader(chapters.size, onOpenToc)
-            }
-            items(chapters.take(TocPreviewCount), key = { it.id }) { c ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenToc() }
-                        .padding(horizontal = Space.gutter, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        c.title.ifEmpty { "第 ${c.id} 章" },
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (c.locked) {
-                        Icon(
-                            Icons.Filled.Lock,
-                            contentDescription = "已锁定",
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+            if (chapters.isNotEmpty()) {
+                item(key = "toc-head") {
+                    TocHeader(chapterCount = chapters.size, onOpenToc = onOpenToc)
                 }
-                DividerLine()
-            }
-            if (chapters.size > TocPreviewCount) {
-                item {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(Space.sm),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        TextButton(
-                            onClick = onOpenToc,
-                            modifier = Modifier.height(48.dp),
-                        ) {
-                            Text("查看全部 ${chapters.size} 章", fontSize = 13.sp)
+                items(chapters.take(TocPreviewCount), key = { it.id }) { c ->
+                    TocPreviewRow(chapter = c, onOpenToc = onOpenToc)
+                }
+                if (chapters.size > TocPreviewCount) {
+                    item(key = "toc-all") {
+                        Box(Modifier.fillMaxWidth().padding(Space.sm), contentAlignment = Alignment.Center) {
+                            TextButton(onClick = onOpenToc, modifier = Modifier.height(48.dp)) {
+                                Text("查看全部 ${chapters.size} 章", style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
@@ -488,16 +375,12 @@ fun DetailScreen(
             title = { Text("移出书架") },
             text = {
                 Text(
-                    "将《${book.title}》从书架移除。" +
-                        "这本书的分组与「已读到第几章」标记会一起清掉，" +
+                    "将《${book.title}》从书架移除。这本书的分组与「已读到第几章」标记会一起清掉，" +
                         "阅读进度和已下载正文保留。",
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmRemove = false
-                    onShelf()
-                }) { Text("移出") }
+                TextButton(onClick = { confirmRemove = false; onShelf() }) { Text("移出") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmRemove = false }) { Text("取消") }
@@ -506,17 +389,12 @@ fun DetailScreen(
     }
 }
 
-/* --------------------------- 头部 --------------------------- */
+/* ---------------------------------------------------------------- 顶栏 */
 
-/**
- * 头部 24dp 纸色带 + 居中封面 + 压在色带上的返回/分享/更多三个图标。
- *
- * 色带是纯色块而不是模糊大图 省内存，也更「纸」。
- * 三个图标用负偏移压在色带上，因此 Scaffold 不再单独占一个顶栏高度。
- */
 @Composable
 private fun DetailTopBar(
     book: Book,
+    ink: Boolean,
     menuOpen: Boolean,
     onMenuOpenChange: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -530,24 +408,17 @@ private fun DetailTopBar(
     onCancel: () -> Unit,
     downloading: Boolean,
 ) {
+    // 云台顶栏居中书名；墨白顶栏只有返回 + 右侧动作。
     XReadTopBar(
-        title = "",
+        title = if (ink) "" else book.title,
         onBack = onBack,
         actions = {
             IconButton(onClick = onShare) {
-                Icon(
-                    Icons.Filled.Share,
-                    "分享",
-                    modifier = Modifier.size(22.dp),
-                )
+                Icon(Icons.Filled.Share, contentDescription = "分享", modifier = Modifier.size(22.dp))
             }
             Box {
                 IconButton(onClick = { onMenuOpenChange(true) }) {
-                    Icon(
-                        Icons.Filled.MoreVert,
-                        "更多",
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多", modifier = Modifier.size(22.dp))
                 }
                 DetailMenu(
                     expanded = menuOpen,
@@ -568,30 +439,6 @@ private fun DetailTopBar(
 }
 
 @Composable
-private fun DetailCoverSection(book: Book) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = Space.xs, bottom = Space.md),
-        contentAlignment = Alignment.Center,
-    ) {
-        BookCover(
-            title = book.title,
-            coverUrl = book.coverUrl,
-            corner = Radius.sm,
-            modifier = Modifier
-                .width(128.dp)
-                .aspectRatio(0.75f),
-        )
-    }
-}
-
-/**
- * 「更多」菜单 目录 / 书评 / 听书 / 作者 / 下载。
- *
- * 这些入口一个都不能丢；书评在页面上另有显眼卡片，菜单里保留一份快捷入口。
- */
-@Composable
 private fun DetailMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
@@ -608,112 +455,491 @@ private fun DetailMenu(
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(
             text = { Text("目录") },
-            leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, null, Modifier.size(20.dp)) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
             onClick = onToc,
         )
         DropdownMenuItem(
             text = { Text("书评") },
-            leadingIcon = { Icon(Icons.Filled.RateReview, null, Modifier.size(20.dp)) },
+            leadingIcon = { Icon(Icons.Filled.RateReview, contentDescription = null) },
             onClick = onReviews,
         )
         DropdownMenuItem(
             text = { Text("听书") },
-            leadingIcon = { Icon(Icons.Filled.Headphones, null, Modifier.size(20.dp)) },
+            leadingIcon = { Icon(Icons.Filled.Headphones, contentDescription = null) },
             onClick = onAudio,
         )
         if (hasAuthor) {
             DropdownMenuItem(
                 text = { Text("作者主页") },
-                leadingIcon = { Icon(Icons.Filled.Person, null, Modifier.size(20.dp)) },
+                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
                 onClick = onAuthor,
             )
         }
         DropdownMenuItem(
             text = { Text(if (downloading) "取消下载" else "下载全书") },
-            leadingIcon = { Icon(Icons.Filled.Download, null, Modifier.size(20.dp)) },
+            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
             onClick = if (downloading) onCancel else onDownload,
         )
         DropdownMenuItem(
             text = { Text("下载前 20 章") },
-            leadingIcon = { Icon(Icons.Filled.Download, null, Modifier.size(20.dp)) },
+            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
             onClick = onDownloadFirst,
         )
     }
 }
 
-/* --------------------------- 读者书评 横向卡片流 --------------------------- */
+/* ---------------------------------------------------------------- hero */
+
+@Composable
+private fun DetailHero(book: Book, ink: Boolean) {
+    val t = LocalTokens.current
+    // 云台 84×112 / 墨白 96×128，都是 3:4。
+    val coverWidth = if (ink) 96.dp else 84.dp
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.md),
+        verticalAlignment = Alignment.Top,
+    ) {
+        BookCover(
+            title = book.title,
+            coverUrl = book.coverUrl,
+            corner = Radius.sm,
+            modifier = Modifier.width(coverWidth).aspectRatio(0.75f),
+        )
+        Column(
+            modifier = Modifier.weight(1f).padding(start = Space.lg),
+            verticalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            Text(
+                text = book.title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = t.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = book.author.ifBlank { "佚名" },
+                style = if (ink) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
+                color = t.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (ink) {
+                val parts = remember(book.category) { categoryParts(book.category) }
+                if (parts.isNotEmpty()) {
+                    Text(
+                        text = parts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.4.sp),
+                        color = t.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                val status = statusLabel(book.status)
+                if (status != null) {
+                    DetailBadge(text = status, accent = true)
+                }
+                val tags = remember(book.category) { categoryParts(book.category) }
+                if (tags.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        tags.take(3).forEach { Tag(text = it) }
+                    }
+                }
+                if (book.score.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = book.score,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = t.ink,
+                        )
+                        Text(
+                            text = " 分",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = t.ink3,
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
- * 详情页首屏只做「可左右移动」的短评展示
- * - 原生 [LazyRow] 承担横向手势，不与外层竖向 LazyColumn 抢事件；
- * - 数据直接来自 ViewModel 的评论快照（与书评页同一份 loadComments 结果），
- *   详情页不复制、不缓存、不新增接口；
- * - 每张卡都是 [Role.Button]，标题行也是按钮，给滑动之外一条明确的点击/读屏路径；
- * - 末尾固定「查看全部」卡，即使 0 条短评也有两张卡可左右移动。
+ * 墨白独有的标签行（分类 / 连载 / 评分）。云台把这些信息放在 hero 里，不重复画一遍。
  */
 @Composable
-private fun ReviewCarousel(
-    reviews: List<BookComment>,
-    reviewTotal: Int,
-    reviewsLoading: Boolean,
-    onOpenReviews: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(top = Space.sm)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Space.gutter)
-                .heightIn(min = 48.dp)
-                .clickable(onClick = onOpenReviews, role = Role.Button)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = "读者书评，共 $reviewTotal 条，点击查看全部书评"
-                },
-            verticalAlignment = Alignment.CenterVertically,
+private fun DetailTagRow(book: Book, ink: Boolean) {
+    if (!ink) return
+    val parts = remember(book.category) { categoryParts(book.category) }
+    val status = statusLabel(book.status)
+    if (parts.isEmpty() && status == null && book.score.isBlank()) return
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.xs),
+        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        parts.take(3).forEach { DetailBadge(text = it, accent = false) }
+        if (status != null) DetailBadge(text = status, accent = false)
+        if (book.score.isNotBlank()) DetailBadge(text = "${book.score} 分", accent = true)
+    }
+}
+
+/** 小徽标：accent = 实底强调；否则云台用浅底、墨白用 1dp 墨线描边。 */
+@Composable
+private fun DetailBadge(text: String, accent: Boolean, modifier: Modifier = Modifier) {
+    val t = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
+    val outlined = ink && !accent
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(Radius.sm),
+        color = if (accent) t.accent else Color.Transparent,
+        border = if (outlined) BorderStroke(1.dp, t.inkStroke) else null,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (accent) t.onAccent else if (ink) t.ink else t.ink3,
+            modifier = Modifier.padding(horizontal = Space.sm, vertical = 2.dp),
+        )
+    }
+}
+
+/* ---------------------------------------------------------------- 简介 */
+
+@Composable
+private fun DetailIntro(raw: String, ink: Boolean, expanded: Boolean, onToggle: () -> Unit) {
+    val t = LocalTokens.current
+    val text = remember(raw) { bookDescription(raw) }
+    if (text.isBlank()) return
+    val canFold = text.length > DescriptionFoldThreshold
+    val maxLines = if (!canFold || expanded) Int.MAX_VALUE else 3
+    if (ink) {
+        // 墨白：简介直接排在正文流里，折 3 行 + 行内「展开」。
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm),
         ) {
-            Icon(
-                Icons.Filled.RateReview,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-            )
             Text(
-                "读者书评",
-                fontFamily = FontFamily.Serif,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(start = Space.sm),
+                text = text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = t.ink2,
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (reviewTotal > 0) "共 $reviewTotal 条 左右滑动" else "左右滑动 查看全部",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (canFold) {
+                Text(
+                    text = if (expanded) "收起" else "展开",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = t.accent,
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .clickable(role = Role.Button, onClick = onToggle)
+                        .padding(vertical = Space.xs),
+                )
+            }
+        }
+    } else {
+        // 云台：简介是一张卡片，带分区图标块标题。
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+            shape = RoundedCornerShape(Radius.none),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, t.rule),
+        ) {
+            Column(Modifier.padding(Space.card)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                ) {
+                    SectionIconBlock(
+                        icon = Icons.Filled.Description,
+                        tint = SectionTint.Discover,
+                        size = 24.dp,
+                    )
+                    Text(
+                        text = "简介",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = t.ink,
+                    )
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = t.ink2,
+                    maxLines = maxLines,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = Space.sm),
+                )
+                if (canFold) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 32.dp)
+                            .clickable(role = Role.Button, onClick = onToggle)
+                            .padding(top = Space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (expanded) "收起" else "展开",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = t.accent,
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = t.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- 最新 / 目录 */
+
+@Composable
+private fun DetailLatestBlock(
+    latestTitle: String,
+    chapterCount: Int,
+    ink: Boolean,
+    onOpenToc: () -> Unit,
+) {
+    val t = LocalTokens.current
+    val hasLatest = latestTitle.isNotBlank()
+    val hasToc = chapterCount > 0
+    if (!hasLatest && !hasToc) return
+
+    val rows: @Composable () -> Unit = {
+        Column {
+            if (hasLatest) {
+                DetailInfoRow(label = "最新", value = latestTitle, onClick = null)
+            }
+            if (hasLatest && hasToc) {
+                DividerLine(Modifier.padding(start = if (ink) 0.dp else Space.card))
+            }
+            if (hasToc) {
+                DetailInfoRow(
+                    label = "目录",
+                    value = "共 $chapterCount 章",
+                    onClick = onOpenToc,
+                    chevron = true,
+                )
+            }
+        }
+    }
+
+    if (ink) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm)) {
+            DividerLine()
+            rows()
+        }
+    } else {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm),
+            shape = RoundedCornerShape(Radius.none),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, t.rule),
+        ) {
+            rows()
+        }
+    }
+}
+
+@Composable
+private fun DetailInfoRow(
+    label: String,
+    value: String,
+    onClick: (() -> Unit)?,
+    chevron: Boolean = false,
+) {
+    val t = LocalTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = Space.card, vertical = Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = t.ink3,
+            modifier = Modifier.width(36.dp),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = t.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = Space.sm),
+        )
+        if (chevron) {
             Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = t.ink3,
                 modifier = Modifier.size(18.dp),
             )
         }
+    }
+}
+
+/* ---------------------------------------------------------------- 行动区 */
+
+/**
+ * 三个动作：加入/移出书架 · 继续阅读（主按钮）· 听书。
+ * 云台放在底部固定栏（42dp，主按钮 flex 1.4，听书带分区图标块）；
+ * 墨白放在正文流里（52dp，三键等权，听书用普通图标）。
+ */
+@Composable
+private fun DetailActions(
+    inShelf: Boolean,
+    readLabel: String,
+    spokenLabel: String,
+    canRead: Boolean,
+    onRead: () -> Unit,
+    onShelf: () -> Unit,
+    onAudio: () -> Unit,
+    buttonHeight: Dp,
+    readWeight: Float,
+    listenIconBlock: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val t = LocalTokens.current
+    val shape = RoundedCornerShape(Radius.none)
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedButton(
+            onClick = onShelf,
+            shape = shape,
+            border = BorderStroke(1.dp, t.rule),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = t.ink),
+            contentPadding = PaddingValues(horizontal = Space.md),
+            modifier = Modifier.height(buttonHeight),
+        ) {
+            Icon(
+                imageVector = if (inShelf) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = if (inShelf) "移出书架" else "加入书架",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                modifier = Modifier.padding(start = Space.xs),
+            )
+        }
+        Button(
+            onClick = onRead,
+            enabled = canRead,
+            shape = shape,
+            colors = ButtonDefaults.buttonColors(containerColor = t.button, contentColor = t.onButton),
+            contentPadding = PaddingValues(horizontal = Space.sm),
+            modifier = Modifier
+                .weight(readWeight)
+                .height(buttonHeight)
+                .semantics { contentDescription = spokenLabel },
+        ) {
+            Text(
+                text = readLabel,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        OutlinedButton(
+            onClick = onAudio,
+            shape = shape,
+            border = BorderStroke(1.dp, t.rule),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = t.ink),
+            contentPadding = PaddingValues(horizontal = Space.md),
+            modifier = Modifier.height(buttonHeight),
+        ) {
+            if (listenIconBlock) {
+                SectionIconBlock(
+                    icon = Icons.Filled.Headphones,
+                    tint = SectionTint.Listen,
+                    size = 20.dp,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Headphones,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = "听书",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                modifier = Modifier.padding(start = Space.xs),
+            )
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- 书评 */
+
+@Composable
+private fun ReviewSection(
+    reviews: List<BookComment>,
+    reviewTotal: Int,
+    reviewsLoading: Boolean,
+    ink: Boolean,
+    onOpenReviews: () -> Unit,
+) {
+    val t = LocalTokens.current
+    val cardWidth = if (ink) InkReviewCardWidth else ConsoleReviewCardWidth
+    Column(Modifier.fillMaxWidth().padding(top = Space.section)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!ink) {
+                SectionIconBlock(
+                    icon = Icons.Filled.RateReview,
+                    tint = SectionTint.Discover,
+                    size = 32.dp,
+                )
+                Spacer(Modifier.width(Space.sm))
+            }
+            Text(
+                text = "书评",
+                style = if (ink) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
+                color = t.ink,
+            )
+            Spacer(Modifier.weight(1f))
+            // 只有 reviewTotal 一个真实计数；没有段评 / 总评双栏数据源。
+            if (reviewTotal > 0) {
+                Text(
+                    text = "共 $reviewTotal 条",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = t.ink3,
+                )
+            }
+        }
         LazyRow(
-            Modifier
-                .fillMaxWidth()
-                .height(ReviewCardHeight),
+            modifier = Modifier.fillMaxWidth().height(ReviewCardHeight),
             contentPadding = PaddingValues(horizontal = Space.gutter),
             horizontalArrangement = Arrangement.spacedBy(Space.md),
         ) {
             if (reviews.isEmpty()) {
                 item(key = "review-state") {
-                    ReviewStateCard(loading = reviewsLoading, onClick = onOpenReviews)
+                    ReviewStateCard(loading = reviewsLoading, onClick = onOpenReviews, width = cardWidth)
                 }
             }
-            itemsIndexed(
-                reviews.take(ReviewPreviewCount),
-                key = { i, c -> "$i-${c.id}" },
-            ) { index, comment ->
-                ReviewCard(index = index, comment = comment, onClick = onOpenReviews)
+            itemsIndexed(reviews.take(ReviewPreviewCount), key = { i, c -> "$i-${c.id}" }) { _, comment ->
+                ReviewCard(comment = comment, onClick = onOpenReviews, width = cardWidth)
             }
             item(key = "review-all") {
                 ReviewAllCard(count = reviewTotal, onClick = onOpenReviews)
@@ -723,74 +949,85 @@ private fun ReviewCarousel(
 }
 
 @Composable
-private fun ReviewCard(index: Int, comment: BookComment, onClick: () -> Unit) {
-    val snippet = reviewSnippet(comment.text)
+private fun ReviewCard(comment: BookComment, onClick: () -> Unit, width: Dp) {
+    val t = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
+    val snippet = remember(comment.text) { reviewSnippet(comment.text) }
+    val whenText = commentAge(comment.createdAt)
+    val who = comment.user.ifBlank { "读者" }
     Surface(
         modifier = Modifier
-            .width(ReviewCardWidth)
+            .width(width)
             .height(ReviewCardHeight)
-            .clickable(onClick = onClick, role = Role.Button)
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
-                contentDescription = "第 ${index + 1} 条短评，读者 ${comment.user} ${snippet}，点击查看全部书评"
+                contentDescription = "读者 $who 的书评：$snippet，点击查看全部书评"
             },
-        shape = RoundedCornerShape(Radius.sm),
+        shape = RoundedCornerShape(Radius.none),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, t.rule),
     ) {
         Column(
-            Modifier
+            modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = Space.md, vertical = Space.sm),
+                .padding(horizontal = if (ink) 14.dp else Space.md, vertical = if (ink) 14.dp else Space.sm),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Filled.Person,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+                Box(
+                    modifier = Modifier.size(22.dp).clip(CircleShape).background(t.accentBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = who.take(1),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.accent,
+                    )
+                }
                 Text(
-                    comment.user.ifBlank { "读者" },
-                    fontSize = 12.sp,
+                    text = who,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = t.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = Space.sm),
+                    modifier = Modifier.weight(1f).padding(start = Space.sm),
                 )
                 if (comment.score.isNotBlank()) {
                     Text(
-                        "${comment.score} 分",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = "${comment.score} 分",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.ink3,
                     )
                 }
             }
             Text(
-                snippet,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                color = MaterialTheme.colorScheme.onSurface,
+                text = snippet,
+                style = MaterialTheme.typography.bodyMedium,
+                color = t.ink,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(top = Space.sm),
+                modifier = Modifier.weight(1f).padding(top = Space.sm),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${comment.digg} 赞",
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = whenText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${formatCount(comment.digg)} 赞",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (ink) t.ink else t.ink3,
+                    fontWeight = if (ink) FontWeight.SemiBold else FontWeight.Normal,
                 )
                 if (comment.replyCount > 0) {
                     Text(
-                        "${comment.replyCount} 回复",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = " · ${comment.replyCount} 回复",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.ink3,
                     )
                 }
             }
@@ -800,135 +1037,82 @@ private fun ReviewCard(index: Int, comment: BookComment, onClick: () -> Unit) {
 
 @Composable
 private fun ReviewAllCard(count: Int, onClick: () -> Unit) {
+    val t = LocalTokens.current
     Surface(
         modifier = Modifier
             .width(ReviewAllCardWidth)
             .height(ReviewCardHeight)
-            .clickable(onClick = onClick, role = Role.Button)
-            .semantics(mergeDescendants = true) {
-                contentDescription = "查看全部书评"
-            },
-        shape = RoundedCornerShape(Radius.sm),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = "查看全部书评" },
+        shape = RoundedCornerShape(Radius.none),
+        color = t.accentBg,
+        border = BorderStroke(1.dp, t.rule),
     ) {
         Column(
-            Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(Space.md),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = t.accent,
                 modifier = Modifier.size(24.dp),
             )
             Text(
-                "查看全部",
-                fontSize = 14.sp,
+                text = "查看全部",
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                color = t.accent,
                 modifier = Modifier.padding(top = Space.xs),
             )
             Text(
-                if (count > 0) "共 $count 条" else "读者书评",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = if (count > 0) "共 $count 条" else "读者书评",
+                style = MaterialTheme.typography.labelMedium,
+                color = t.ink3,
             )
         }
     }
 }
 
 @Composable
-private fun ReviewStateCard(loading: Boolean, onClick: () -> Unit) {
+private fun ReviewStateCard(loading: Boolean, onClick: () -> Unit, width: Dp) {
+    val t = LocalTokens.current
     Surface(
         modifier = Modifier
-            .width(ReviewCardWidth)
+            .width(width)
             .height(ReviewCardHeight)
-            .clickable(onClick = onClick, role = Role.Button)
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = if (loading) "正在加载读者书评" else "暂无短评，点击查看书评"
             },
-        shape = RoundedCornerShape(Radius.sm),
+        shape = RoundedCornerShape(Radius.none),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, t.rule),
     ) {
         Column(
-            Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(Space.md),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(
-                Icons.Filled.RateReview,
+                imageVector = Icons.Filled.RateReview,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = t.accent,
                 modifier = Modifier.size(24.dp),
             )
             Text(
-                if (loading) "正在加载读者书评…" else "暂无短评，点此查看",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = if (loading) "正在加载读者书评…" else "暂无短评，点此查看",
+                style = MaterialTheme.typography.bodySmall,
+                color = t.ink3,
                 modifier = Modifier.padding(top = Space.sm),
             )
         }
     }
 }
 
-/** 上游简介常带 &#10; / <br> / &nbsp;，折成单行再让 Text 按行数截断；空简介交回调用方判断。 */
-private fun bookDescription(raw: String): String = raw
-    .replace(Regex("&#(?:10|13|xa0|160);?|&nbsp;|<br\\s*/?>", RegexOption.IGNORE_CASE), " ")
-    .replace(Regex("\\s+"), " ")
-    .trim()
+/* ---------------------------------------------------------------- 我的标记 */
 
-/** 上游短评常带 &#10; / <br> / &nbsp;，折成单行再让 Text 自己按 3 行截断。 */
-private fun reviewSnippet(raw: String): String = raw
-    .replace(Regex("&#(?:10|13|xa0|160);?|&nbsp;|<br\\s*/?>", RegexOption.IGNORE_CASE), " ")
-    .replace(Regex("\\s+"), " ")
-    .trim()
-    .ifEmpty { "这位读者没有留下文字" }
-
-/* --------------------------- 目录标题 --------------------------- */
-
-/**
- * 目录区标题 左侧可点的「目录」，右侧「共 N 章」。
- *
- * 单独写而不是用 [SectionHeader] SectionHeader 的右位要么是弱说明、要么是动作，
- * 这里要的是「右位显示章数 + 点标题进目录页」。
- */
-@Composable
-private fun TocHeader(chapterCount: Int, onOpenToc: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = Space.gutter, end = Space.sm, top = Space.section, bottom = Space.sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "目录",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier
-                .clickable(onClick = onOpenToc)
-                .padding(vertical = Space.xs),
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = "共 $chapterCount 章",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/* --------------------------- 工具 --------------------------- */
-
-/* -------------------- 个人标记 -------------------- */
-
-/**
- * 想读 / 在读 / 读完 + 星级 + 标签。
- *
- * 三件事在用户脑子里是同一个问题——「这本书对我来说是什么」，所以仍放同一块；
- * 但整块常驻太占首屏，默认只留一行摘要，点开才露出编辑控件，数据操作一个不丢。
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShelfMarkBlock(
@@ -948,17 +1132,15 @@ private fun ShelfMarkBlock(
         append(if (rating > 0) "$rating 星" else "未评分")
         if (tags.isNotEmpty()) append(" ${tags.size} 个标签")
     }
-
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(Radius.none),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, LocalTokens.current.rule),
     ) {
         Column {
-            // 折叠态只有这一行 整行 ≥48dp、按钮语义、读屏能播报当前标记摘要。
             Row(
-                Modifier
+                modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clickable(role = Role.Button) { expanded = !expanded }
@@ -971,13 +1153,12 @@ private fun ShelfMarkBlock(
             ) {
                 Text(
                     text = "我的标记",
-                    fontSize = 11.sp,
-                    letterSpacing = 1.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ink3,
                 )
                 Text(
                     text = summary,
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -992,7 +1173,7 @@ private fun ShelfMarkBlock(
             if (expanded) {
                 DividerLine()
                 Column(
-                    Modifier.padding(Space.card),
+                    modifier = Modifier.padding(Space.card),
                     verticalArrangement = Arrangement.spacedBy(Space.sm),
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
@@ -1014,8 +1195,11 @@ private fun ShelfMarkBlock(
                                 Icon(
                                     imageVector = if (i <= rating) Icons.Filled.Star else Icons.Filled.StarBorder,
                                     contentDescription = "$i 星",
-                                    tint = if (i <= rating) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outlineVariant,
+                                    tint = if (i <= rating) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    },
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -1023,19 +1207,19 @@ private fun ShelfMarkBlock(
                         Spacer(Modifier.weight(1f))
                         Text(
                             text = if (rating > 0) "$rating / 5" else "未评分",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ink3,
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                         tags.forEach { tag ->
                             Surface(
-                                shape = RoundedCornerShape(0.dp),
+                                shape = RoundedCornerShape(Radius.none),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                             ) {
                                 Text(
                                     text = "#$tag",
-                                    fontSize = 11.sp,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = Space.sm, vertical = 3.dp),
                                 )
@@ -1045,14 +1229,16 @@ private fun ShelfMarkBlock(
                             onClick = { editingTags = true },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text(if (tags.isEmpty()) "加标签" else "改标签", fontSize = 11.sp)
+                            Text(
+                                text = if (tags.isEmpty()) "加标签" else "改标签",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         }
                     }
                 }
             }
         }
     }
-
     if (editingTags) {
         TagEditDialog(
             initial = tags.joinToString(" "),
@@ -1066,7 +1252,11 @@ private fun ShelfMarkBlock(
 }
 
 @Composable
-private fun TagEditDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+private fun TagEditDialog(
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1081,7 +1271,7 @@ private fun TagEditDialog(initial: String, onDismiss: () -> Unit, onConfirm: (St
                 )
                 Text(
                     text = "标签只在本地保存，不会同步到书源。",
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = Space.xs),
                 )
@@ -1090,4 +1280,94 @@ private fun TagEditDialog(initial: String, onDismiss: () -> Unit, onConfirm: (St
         confirmButton = { TextButton(onClick = { onConfirm(text) }) { Text("保存") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+}
+
+/* ---------------------------------------------------------------- 目录预览 */
+
+@Composable
+private fun TocHeader(chapterCount: Int, onOpenToc: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = Space.gutter, end = Space.sm, top = Space.section, bottom = Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "目录",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.clickable(role = Role.Button, onClick = onOpenToc).padding(vertical = Space.xs),
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = "共 $chapterCount 章",
+            style = MaterialTheme.typography.bodySmall,
+            color = ink3,
+        )
+    }
+}
+
+@Composable
+private fun TocPreviewRow(chapter: Chapter, onOpenToc: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpenToc)
+            .padding(horizontal = Space.gutter, vertical = Space.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = chapter.title.ifEmpty { "第 ${chapter.id} 章" },
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (chapter.locked) {
+            Icon(
+                imageVector = Icons.Filled.Lock,
+                contentDescription = "已锁定",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+    DividerLine()
+}
+
+/* ---------------------------------------------------------------- 纯函数 */
+
+/** 上游简介里的换行 / 实体 / <br> 先折成单行，再按行数截断。 */
+private fun bookDescription(raw: String): String =
+    raw.replace(Regex("&#(?:10|13|xa0|160);?|&nbsp;|<br\\s*/?>", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+/** 书评正文同样折成单行；空正文给一句可读回落。 */
+private fun reviewSnippet(raw: String): String =
+    raw.replace(Regex("&#(?:10|13|xa0|160);?|&nbsp;|<br\\s*/?>", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .ifEmpty { "这位读者没有留下文字" }
+
+/** 分类串拆成标签：上游用「·」「/」「、」「，」或空格分隔。 */
+private fun categoryParts(raw: String): List<String> =
+    raw.split('·', '・', '/', '、', ',', '，', ' ')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+
+/** 字数口径：≥1 亿 →「x.y 亿字」，≥1 万 →「x.y 万字」，否则原数字 +「字」。 */
+private fun wordCountLabel(count: Long): String {
+    val n = count.coerceAtLeast(0L)
+    return when {
+        n >= 100_000_000L -> "${decimalUnit(n, 100_000_000L)} 亿字"
+        n >= 10_000L -> "${decimalUnit(n, 10_000L)} 万字"
+        else -> "$n 字"
+    }
+}
+
+private fun decimalUnit(value: Long, unit: Long): String {
+    val whole = value / unit
+    val tenth = (value % unit) * 10L / unit
+    return if (tenth == 0L) "$whole" else "$whole.$tenth"
 }

@@ -262,7 +262,7 @@ private fun CommentRow(
                         onClick = if (!comment.repliesLoaded) ({ onLoadReplies(comment.id) }) else null,
                     )
                 }
-                val time = relativeTime(comment.createdAt)
+                val time = commentAge(comment.createdAt)
                 if (time.isNotEmpty()) {
                     Text(
                         text = time,
@@ -387,7 +387,7 @@ private fun ReplyRow(
                     tint = if (reply.userLiked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     onClick = onToggleDigg,
                 )
-                val time = relativeTime(reply.createdAt)
+                val time = commentAge(reply.createdAt)
                 if (time.isNotEmpty()) {
                     Text(
                         text = time,
@@ -515,7 +515,8 @@ internal fun formatCount(value: Int): String = when {
     else -> value.toString()
 }
 
-private fun relativeTime(epochSeconds: Long): String {
+/** 评论时间的相对文案（秒级 epoch）。详情页书评卡共用同一口径。 */
+internal fun commentAge(epochSeconds: Long): String {
     if (epochSeconds <= 0) return ""
     val minutes = (System.currentTimeMillis() / 1000 - epochSeconds) / 60
     return when {

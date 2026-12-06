@@ -41,7 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -53,6 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.alanmaster.xread.data.AppTheme
 import com.alanmaster.xread.data.Book
 import com.alanmaster.xread.data.BookStatus
 import com.alanmaster.xread.data.ReadCountFormat
@@ -346,18 +350,34 @@ fun SelectChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val t = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
+    // 墨白只有唯一强调色：选中态是 1px 靛蓝描边 + 靛蓝字，不铺实底。
+    // 云台沿用实底选中（primary = accent，白字）。
+    val borderColor = when {
+        selected && ink -> t.accent
+        selected -> MaterialTheme.colorScheme.primary
+        ink -> t.rule
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val fill = when {
+        selected && ink -> Color.Transparent
+        selected -> MaterialTheme.colorScheme.primary
+        else -> Color.Transparent
+    }
+    val textColor = when {
+        selected && ink -> t.accent
+        selected -> MaterialTheme.colorScheme.onPrimary
+        ink -> t.ink2
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Surface(
         modifier = modifier
             .height(28.dp)
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(Radius.none),
-        color = if (selected) MaterialTheme.colorScheme.primary
-        else Color.Transparent,
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outline,
-        ),
+        shape = MaterialTheme.shapes.small,
+        color = fill,
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Box(
             Modifier.padding(horizontal = 10.dp),
@@ -368,8 +388,7 @@ fun SelectChip(
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                color = if (selected) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = textColor,
                 maxLines = 1,
             )
         }
@@ -644,8 +663,13 @@ object ReaderMetrics {
     /** 屏幕中央多宽的比例点按才切换 chrome。两侧各留翻页区。 */
     const val centerTapRatio = 0.6f
 
-    /** 底栏动作，顺序即从左到右。 */
-    val bottomActions = listOf("目录", "设置", "听书", "夜间")
+    /**
+     * 底栏动作，顺序即从左到右。
+     *
+     * v4 外壳化后「夜间」挪进顶栏更多菜单，腾出的位置给「段评」；
+     * 「听书」只在有声书里出现（`Book.isAudio`），标签仍以这里为准。
+     */
+    val bottomActions = listOf("目录", "段评", "设置", "听书")
 }
 
 /* --------------------------- 进度细线 --------------------------- */
@@ -1138,6 +1162,197 @@ fun SelectionMark(selected: Boolean, modifier: Modifier = Modifier) {
                 contentDescription = null,
                 modifier = Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.onPrimary,
+            )
+        }
+    }
+}
+
+/* --------------------------- 主题感知件 --------------------------- */
+
+/** 分区色：书架 / 发现 / 搜索 / 阅读 / 听书；History 与 Hot 是搜索页两个子区的语义别名。 */
+enum class SectionTint { Shelf, Discover, Search, Read, Listen, History, Hot }
+
+@Composable
+private fun sectionColor(tint: SectionTint): Color {
+    val t = LocalTokens.current
+    return when (tint) {
+        SectionTint.Shelf -> t.sectionShelf
+        SectionTint.Discover -> t.sectionDiscover
+        SectionTint.Search -> t.sectionSearch
+        SectionTint.Read -> t.sectionRead
+        SectionTint.Listen -> t.sectionListen
+        // 最近搜索归搜索色，热搜归发现色：令牌里只有五个分区色，不为子区新造色。
+        SectionTint.History -> t.sectionSearch
+        SectionTint.Hot -> t.sectionDiscover
+    }
+}
+
+/**
+ * 分区图标块。
+ *
+ * 云台：分区色渐变实心块 + 白图标（图形不参与文字对比度，可用原设计稿色值）。
+ * 墨白：1px 墨线描边 + 靛蓝图标，不填充 —— 墨白只有唯一强调色，不做彩色分区。
+ */
+@Composable
+fun SectionIconBlock(
+    icon: ImageVector,
+    tint: SectionTint,
+    modifier: Modifier = Modifier,
+    size: Dp = 32.dp,
+) {
+    val color = sectionColor(tint)
+    val tokens = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
+    val dark = LocalDark.current
+    val shape = MaterialTheme.shapes.medium
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .then(
+                if (ink) {
+                    Modifier.border(1.dp, tokens.inkStroke, shape)
+                } else {
+                    Modifier.background(
+                        Brush.linearGradient(
+                            listOf(
+                                color,
+                                lerp(color, if (dark) Color.Black else Color.White, if (dark) 0.22f else 0.18f),
+                            ),
+                        ),
+                    )
+                }
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (ink) color else Color.White,
+            modifier = Modifier.size(size * 0.56f),
+        )
+    }
+}
+
+/**
+ * 顶部概览数字条。
+ *
+ * @param items (数值, 标签) 两到三项，等宽平分；数值用等宽数位（tnum），
+ *        上下滚动时数字不抖。
+ * @param borderColor 边框色，缺省用发丝线；墨白可传 tokens.ink 走 1px 墨线。
+ * @param valueStyle 数值字号，缺省 headlineMedium；墨白可传更大的数字骨架字号。
+ */
+@Composable
+fun OverviewStats(
+    items: List<Pair<String, String>>,
+    modifier: Modifier = Modifier,
+    borderColor: Color? = null,
+    valueStyle: androidx.compose.ui.text.TextStyle? = null,
+) {
+    if (items.isEmpty()) return
+    val t = LocalTokens.current
+    val base = valueStyle ?: MaterialTheme.typography.headlineMedium
+    // 三格并排后每格只有一百 dp 出头，「215.7万」「1141 章」这种长值在墨白的大号
+    // 数字骨架下会被截成「215…」。按最长一项整体收缩字号，宁可小一号也不截断。
+    val longest = items.maxOf { it.first.length }
+    val shrink = when {
+        longest >= 7 -> 0.64f
+        longest >= 5 -> 0.80f
+        else -> 1f
+    }
+    val valueTextStyle = base.copy(
+        fontSize = base.fontSize * shrink,
+        lineHeight = base.lineHeight * shrink,
+        fontFeatureSettings = "tnum",
+    )
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, borderColor ?: t.rule),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = Space.md),
+        ) {
+            items.forEachIndexed { i, item ->
+                if (i > 0) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterVertically)
+                            .width(1.dp)
+                            .height(28.dp)
+                            .background(t.rule),
+                    )
+                }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(horizontal = if (shrink < 1f) Space.xs else Space.md),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = item.first,
+                        style = valueTextStyle,
+                        color = t.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = item.second,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = t.ink3,
+                        modifier = Modifier.padding(top = Space.xxs),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 左缩进发丝线：列表行之间用，只让内容列下面有线，图标/封面列保持干净。 */
+@Composable
+fun InsetHairline(
+    modifier: Modifier = Modifier,
+    startIndent: Dp = Space.gutter,
+) {
+    val t = LocalTokens.current
+    Box(
+        modifier
+            .fillMaxWidth()
+            .padding(start = startIndent)
+            .height(1.dp)
+            .background(t.rule),
+    )
+}
+
+/** 40dp 描边图标按钮：页头右侧的刷新 / 排序 / 分组 / 搜索。 */
+@Composable
+fun IconSquareButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+) {
+    val t = LocalTokens.current
+    Surface(
+        modifier = modifier
+            .size(size)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = MaterialTheme.shapes.medium,
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, t.rule),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = t.ink2,
+                modifier = Modifier.size(size * 0.5f),
             )
         }
     }

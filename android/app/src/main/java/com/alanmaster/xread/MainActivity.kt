@@ -32,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -180,13 +181,40 @@ class MainActivity : ComponentActivity() {
         })
 
         setContent {
-            XReadTheme {
+            // 外壳主题（云台 / 墨白 × 明暗）在这里读一次，切换立即生效并落盘
+            val themePrefs = com.alanmaster.xread.ui.rememberThemePrefs()
+            XReadTheme(prefs = themePrefs.prefs) {
+                SystemBarsSync()
                 App(
                     api = api,
                     offline = offline,
                     widgetTarget = widgetTarget,
+                    themePrefs = themePrefs,
                 )
             }
+        }
+    }
+
+    /**
+     * 状态栏 / 导航栏 / 窗口底色跟着外壳令牌走。
+     *
+     * `res/values/styles.xml` 里写死的是上一版米色 `#F8F4EA`，换主题后会和内容对不上，
+     * 深色模式里更是整条发亮，所以首帧合成后按当前令牌重刷一次。
+     */
+    @Composable
+    private fun SystemBarsSync() {
+        val tokens = com.alanmaster.xread.ui.LocalTokens.current
+        val dark = com.alanmaster.xread.ui.LocalDark.current
+        val view = androidx.compose.ui.platform.LocalView.current
+        LaunchedEffect(tokens, dark) {
+            val window = (view.context as? android.app.Activity)?.window ?: return@LaunchedEffect
+            val bg = tokens.bg.toArgb()
+            window.statusBarColor = bg
+            window.navigationBarColor = bg
+            window.decorView.setBackgroundColor(bg)
+            val controller = androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
         }
     }
 
@@ -268,6 +296,7 @@ private fun App(
     api: Api,
     offline: OfflineRepo,
     widgetTarget: MutableStateFlow<Book?>,
+    themePrefs: com.alanmaster.xread.ui.ThemePrefsState,
 ) {
     val vm: LibraryViewModel = viewModel(factory = LibraryViewModel.Factory(api, offline))
     val state by vm.state.collectAsStateWithLifecycle()
@@ -695,6 +724,8 @@ private fun App(
             when (val s = screen) {
                 Screen.Shelf -> ShelfScreen(
                     shelf = state.shelf,
+                    // 概览的状态分布与「继续阅读」必须看全量书架，不能拿过滤后的结果充数。
+                    shelfAll = state.shelfAll,
                     loading = state.loading,
                     shelfSort = state.shelfSort,
                     shelfGroup = state.shelfGroupFilter,
@@ -726,6 +757,12 @@ private fun App(
                     onStatusFilter = { vm.setShelfStatusFilter(it) },
                     updates = state.shelfUpdates,
                     onDetail = openDetail,
+                    // 继续阅读卡的「章节目录」：先把这本书装进 state，目录页只认 state.book / state.chapters。
+                    onOpenToc = { b ->
+                        if (screen !is Screen.Detail && screen !is Screen.Reader) detailOrigin = screen
+                        vm.openBook(b)
+                        screen = Screen.Toc
+                    },
                     refreshing = state.refreshingShelf,
                     onSort = { vm.setShelfSort(it) },
                     onGroupFilter = { vm.setShelfGroupFilter(it) },
@@ -1201,6 +1238,10 @@ private fun App(
             bookTitle = state.book?.title.orEmpty(),
             chapters = state.chapters,
             currentChapterId = state.currentChapterId,
+            // 目录概览的「已读」格与进度条认书架里的已读下标；没入架就传 -1，屏内不画该格。
+            readChapterIndex = state.book?.let { b ->
+                state.shelfAll.firstOrNull { it.book.bookId == b.bookId }?.readChapterIndex
+            } ?: -1,
             cached = state.cachedChapters,
             downloading = download.running && download.bookId == state.book?.bookId,
             onCache = { chapter, count ->
@@ -1224,6 +1265,8 @@ private fun App(
 
         Screen.Reader -> ReaderScreen(
             bookTitle = state.book?.title ?: "",
+            // 底栏的「听书」只在有声书里出现。
+            isAudio = state.book?.isAudio == true,
             chapters = state.chapters,
             flow = state.flow,
             currentChapterId = state.currentChapterId,
@@ -1379,6 +1422,8 @@ private fun App(
         Screen.Tools -> ToolsScreen(
             page = toolsPage,
             onPage = { if (it == ToolsPage.ZLibrary) vm.loadZLibrarySession(); toolsPage = it },
+            themePrefs = themePrefs.prefs,
+            onThemePrefs = themePrefs.update,
             offlineBooks = state.offlineBooks,
             resumable = state.resumable,
             download = download,

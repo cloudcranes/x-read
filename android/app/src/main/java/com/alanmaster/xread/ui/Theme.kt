@@ -1,28 +1,38 @@
 package com.alanmaster.xread.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alanmaster.xread.data.AppTheme
+import com.alanmaster.xread.data.ThemePrefs
 
 /* ================================================================== *
  * x-read 设计系统
  *
- * 三层，互不越界
- *  1. 色板  应用外壳 [LightColors] / [DarkColors]；阅读页另用 [ReaderPalette]，
- *          因为阅读底色必须由用户显式挑选护眼方案，不能跟随系统。
- *  2. 字体  界面用无衬线，阅读正文用衬线（宋体）——中文长文本在宋体下更护眼。
- *  3. 尺度  [Space] 4dp 基网格、[Radius] 圆角、[AppTypography] 字号阶梯。
+ * 四层，互不越界
+ *  1. 令牌  [ThemeTokens] —— 两套外壳主题（云台 / 墨白）各带浅色与深色辅态，
+ *          颜色、圆角、是否衬线页头都在这里，界面只读令牌不写死色值。
+ *  2. 色板  由令牌派生 Material [androidx.compose.material3.ColorScheme]，
+ *          老代码继续用 `MaterialTheme.colorScheme.*` 就能跟着换肤。
+ *          阅读页另用 [ReaderPalette]，因为阅读底色必须由用户显式挑选护眼方案。
+ *  3. 字体  界面用无衬线，阅读正文用衬线（宋体）——中文长文本在宋体下更护眼；
+ *          墨白主题的页头与大号数字改用衬线。
+ *  4. 尺度  [Space] 4dp 基网格、[Radius] 圆角（随主题）、[AppTypography] 字号阶梯。
  * ================================================================== */
 
 /* ------------------------------ 间距 ------------------------------ */
@@ -38,7 +48,7 @@ object Space {
     val xxl = 24.dp
     val huge = 32.dp
 
-    /** 列表类页面的左右安全边距。v3 从 16dp 放宽到 20dp 刊物需要更松的气口。 */
+    /** 列表类页面的左右安全边距。 */
     val gutter = 20.dp
 
     /** 悬浮底栏让出的高度 贴着屏幕底部浮着，列表末尾要留出这么多才不会被它压住。 */
@@ -54,23 +64,27 @@ object Space {
 /* ------------------------------ 圆角 ------------------------------ */
 
 /**
- * 圆角只有三档 **0 / 10 / 20**。
+ * 圆角三档，**档位值随主题**。
  *
- * v3「刊」的骨架是报纸编辑设计 + 数据表对齐纪律，卡片一律直角 + 发丝线，
- * 不用气泡感。只有封面（10dp，印刷品的圆角出血）和底部抽屉（20dp）例外。
+ *  - [none] 卡片 / 芯片 / 输入框 / 按钮 —— 云台 8dp、墨白 0dp；
+ *  - [sm]   封面 —— 云台 6dp、墨白 4dp；
+ *  - [xl]   底部抽屉顶部 —— 两套都是 16dp。
  *
- * v2 曾有 8/14/18/24 四档，落地后同屏必然出现三档以上
- * 芯片 8 + 封面 8 + 卡片 14 + 抽屉 24，视觉噪点多于信息。
+ * 旧实现是写死的 0 / 10 / 20 三档（v3「刊」），换肤后必须跟着令牌走，
+ * 否则云台主题会出现「书架圆角、我的页直角」的割裂。
  */
 object Radius {
-    /** 直角 卡片、输入框、芯片、按钮 —— 全部 0。 */
-    val none = 0.dp
+    /** 卡片、芯片、输入框、按钮。 */
+    val none: Dp
+        @Composable get() = LocalTokens.current.radiusCard
 
     /** 封面。 */
-    val sm = 10.dp
+    val sm: Dp
+        @Composable get() = LocalTokens.current.radiusCover
 
     /** 底部抽屉顶部。 */
-    val xl = 20.dp
+    val xl: Dp
+        @Composable get() = LocalTokens.current.radiusSheet
 }
 
 /* ------------------------------ 阴影 ------------------------------ */
@@ -120,179 +134,402 @@ private fun style(
     lineHeightStyle = LineTrim,
 )
 
+/* ------------------------------ 令牌 ------------------------------ */
+
 /**
- * 字号阶梯。
+ * 一套主题在一个明暗下的全部令牌。
  *
- * 中文字形的字面框比西文满，同样的 pt 在中文里看着更大，
- * 所以这里的基准比 M3 默认值低一档；行高按中文行文取 1.5–1.75 倍。
+ * 颜色一律用 `Color(0xAARRGGBB)`；文字色只允许 [ink] / [ink2] / [ink3] 三级，
+ * 三级都必须在底色上过 WCAG AA（4.5:1），由 `DesignTokensTest` 钉住。
  */
-private val AppTypography = Typography(
-    displayLarge = style(Sans, 44, 52),
-    displayMedium = style(Sans, 36, 44),
-    displaySmall = style(Sans, 30, 38),
-    headlineLarge = style(Sans, 28, 36, FontWeight.Bold),
-    headlineMedium = style(Sans, 24, 32, FontWeight.Bold),
-    headlineSmall = style(Sans, 20, 28, FontWeight.Bold),
-    titleLarge = style(Sans, 18, 26, FontWeight.Bold),
-    titleMedium = style(Sans, 16, 24, FontWeight.SemiBold),
-    titleSmall = style(Sans, 14, 20, FontWeight.SemiBold),
-    bodyLarge = style(Sans, 15, 24),
-    bodyMedium = style(Sans, 14, 21),
-    bodySmall = style(Sans, 12, 18),
-    labelLarge = style(Sans, 14, 20, FontWeight.Medium),
-    labelMedium = style(Sans, 12, 16, FontWeight.Medium),
-    labelSmall = style(Sans, 11, 15, FontWeight.Medium),
+@Immutable
+data class ThemeTokens(
+    /** 页面底。 */
+    val bg: Color,
+    /** 卡片面。 */
+    val surface: Color,
+    /** 卡片内的次级面（内嵌块、选中底）。 */
+    val raised: Color,
+    /** 骨架占位 / 封面无图兜底。 */
+    val placeholder: Color,
+    /** 发丝分隔线与描边。 */
+    val rule: Color,
+    /** 一级文字。 */
+    val ink: Color,
+    /** 二级文字。 */
+    val ink2: Color,
+    /** 三级文字（序号、单位、元信息）。 */
+    val ink3: Color,
+    /** 强调色：只用于选中态与进度。 */
+    val accent: Color,
+    val onAccent: Color,
+    /** 强调浅底（选中芯片、徽标）。 */
+    val accentBg: Color,
+    /** 主操作按钮底：两套主题都用中性墨色，不用强调色。 */
+    val button: Color,
+    val onButton: Color,
+    /** 评分等数值色：中性，不与强调色抢。 */
+    val score: Color,
+    /** 分区色：书架 / 发现 / 搜索 / 阅读 / 听书，只用于图标块与分区标签。 */
+    val sectionShelf: Color,
+    val sectionDiscover: Color,
+    val sectionSearch: Color,
+    val sectionRead: Color,
+    val sectionListen: Color,
+    val radiusCard: Dp,
+    val radiusCover: Dp,
+    val radiusSheet: Dp,
+    val radiusChip: Dp,
+    /** 页头与大号数字是否用衬线。 */
+    val serifDisplay: Boolean,
 )
 
-private val AppShapes = Shapes(
-    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(Radius.none),
-    small = androidx.compose.foundation.shape.RoundedCornerShape(Radius.none),
-    medium = androidx.compose.foundation.shape.RoundedCornerShape(Radius.none),
-    large = androidx.compose.foundation.shape.RoundedCornerShape(Radius.sm),
-    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(Radius.xl),
+/** B「云台」浅色：浅灰底白卡 + 概览数字条 + 分区彩色图标块。 */
+private val ConsoleLight = ThemeTokens(
+    bg = Color(0xFFF5F6F8),
+    surface = Color(0xFFFFFFFF),
+    raised = Color(0xFFF0F2F5),
+    placeholder = Color(0xFFEEF0F3),
+    rule = Color(0xFFE3E6EB),
+    ink = Color(0xFF111827),
+    ink2 = Color(0xFF4B5563),
+    // 设计稿原值 #6B7280 在 #F5F6F8 上只有 4.47:1；#667085 过了 bg/surface 但在 raised
+    // (#F0F2F5) 只有 4.44、placeholder (#EEF0F3) 只有 4.36，最终取 #5F6B7E：
+    // bg 4.99 / surface 5.40 / raised 4.81 / placeholder 4.73，全部过 AA。
+    ink3 = Color(0xFF5F6B7E),
+    // 设计稿原值 #3B82F6 白字压上只有 3.68:1，正文级强调改用 #2563EB（5.17）；
+    // 图标块仍用分区色 #3B82F6（图形不参与文字对比度）
+    accent = Color(0xFF2563EB),
+    onAccent = Color(0xFFFFFFFF),
+    accentBg = Color(0xFFEFF6FF),
+    button = Color(0xFF111827),
+    onButton = Color(0xFFFFFFFF),
+    score = Color(0xFF4B5563),
+    sectionShelf = Color(0xFF3B82F6),
+    sectionDiscover = Color(0xFF8B5CF6),
+    sectionSearch = Color(0xFF06B6D4),
+    sectionRead = Color(0xFFF59E0B),
+    sectionListen = Color(0xFF10B981),
+    radiusCard = 8.dp,
+    radiusCover = 6.dp,
+    radiusSheet = 16.dp,
+    radiusChip = 6.dp,
+    serifDisplay = false,
 )
+
+/** B「云台」深色辅态。 */
+private val ConsoleDark = ThemeTokens(
+    bg = Color(0xFF0F1216),
+    surface = Color(0xFF171B21),
+    raised = Color(0xFF1D2229),
+    placeholder = Color(0xFF232932),
+    rule = Color(0xFF252B34),
+    ink = Color(0xFFE5E7EB),
+    ink2 = Color(0xFFA7B0BD),
+    ink3 = Color(0xFF8E98A6),
+    accent = Color(0xFF60A5FA),
+    onAccent = Color(0xFF0B1220),
+    accentBg = Color(0xFF1B2537),
+    button = Color(0xFFE5E7EB),
+    onButton = Color(0xFF0F1216),
+    score = Color(0xFFA7B0BD),
+    sectionShelf = Color(0xFF60A5FA),
+    sectionDiscover = Color(0xFFA78BFA),
+    sectionSearch = Color(0xFF22D3EE),
+    sectionRead = Color(0xFFFBBF24),
+    sectionListen = Color(0xFF34D399),
+    radiusCard = 8.dp,
+    radiusCover = 6.dp,
+    radiusSheet = 16.dp,
+    radiusChip = 6.dp,
+    serifDisplay = false,
+)
+
+/** C「墨白」浅色：纯白墨黑 + 唯一靛蓝强调 + 直角。 */
+private val InkLight = ThemeTokens(
+    bg = Color(0xFFFFFFFF),
+    surface = Color(0xFFFFFFFF),
+    raised = Color(0xFFF7F7F8),
+    placeholder = Color(0xFFF4F4F5),
+    rule = Color(0xFFECECEF),
+    ink = Color(0xFF0B0B0C),
+    ink2 = Color(0xFF52525B),
+    // 设计稿原值 #71717A 在占位面 (#F4F4F5) 上只有 4.40:1，取 #6B6B73：
+    // bg 5.28 / raised 4.93 / placeholder 4.81，全部过 AA，且仍明显浅于 ink2 (7.03)。
+    ink3 = Color(0xFF6B6B73),
+    accent = Color(0xFF3B5BDB),
+    onAccent = Color(0xFFFFFFFF),
+    accentBg = Color(0xFFEDF0FD),
+    button = Color(0xFF0B0B0C),
+    onButton = Color(0xFFFFFFFF),
+    score = Color(0xFF52525B),
+    // 墨白只有唯一强调色，分区图标块也用靛蓝
+    sectionShelf = Color(0xFF3B5BDB),
+    sectionDiscover = Color(0xFF3B5BDB),
+    sectionSearch = Color(0xFF3B5BDB),
+    sectionRead = Color(0xFF3B5BDB),
+    sectionListen = Color(0xFF3B5BDB),
+    radiusCard = 0.dp,
+    radiusCover = 4.dp,
+    radiusSheet = 16.dp,
+    radiusChip = 0.dp,
+    serifDisplay = true,
+)
+
+/** C「墨白」深色辅态。 */
+private val InkDark = ThemeTokens(
+    bg = Color(0xFF0B0B0C),
+    surface = Color(0xFF141416),
+    raised = Color(0xFF1C1C1F),
+    placeholder = Color(0xFF1F1F22),
+    rule = Color(0xFF242428),
+    ink = Color(0xFFFAFAFA),
+    ink2 = Color(0xFFD4D4D8),
+    ink3 = Color(0xFFA1A1AA),
+    accent = Color(0xFF7C8CF8),
+    onAccent = Color(0xFF0B0B0C),
+    accentBg = Color(0xFF1E2140),
+    button = Color(0xFFFAFAFA),
+    onButton = Color(0xFF0B0B0C),
+    score = Color(0xFFD4D4D8),
+    sectionShelf = Color(0xFF7C8CF8),
+    sectionDiscover = Color(0xFF7C8CF8),
+    sectionSearch = Color(0xFF7C8CF8),
+    sectionRead = Color(0xFF7C8CF8),
+    sectionListen = Color(0xFF7C8CF8),
+    radiusCard = 0.dp,
+    radiusCover = 4.dp,
+    radiusSheet = 16.dp,
+    radiusChip = 0.dp,
+    serifDisplay = true,
+)
+
+/** 当前主题令牌。界面读它拿圆角、分区色、三级文字色。 */
+val LocalTokens = staticCompositionLocalOf { ConsoleLight }
+
+/** 当前主题（云台 / 墨白），给需要按主题分支的组件用。 */
+val LocalAppTheme = staticCompositionLocalOf { AppTheme.CONSOLE }
+
+/** 当前是否深色。 */
+val LocalDark = staticCompositionLocalOf { false }
+
+/** 取某个主题在某个明暗下的令牌；测试用它钉对比度与圆角档位。 */
+internal fun tokensOf(theme: AppTheme, dark: Boolean): ThemeTokens = when (theme) {
+    AppTheme.CONSOLE -> if (dark) ConsoleDark else ConsoleLight
+    AppTheme.INK -> if (dark) InkDark else InkLight
+}
+
+/**
+ * 墨白主题的「墨线」描边色。
+ *
+ * 浅色用墨黑（#0B0B0C）；深色底上纯墨（#FAFAFA）会变成刺眼的白框，
+ * 所以深色退到 ink3（#A1A1AA），保留描边的骨架感但不抢内容。
+ */
+val ThemeTokens.inkStroke: Color
+    @Composable get() = if (LocalDark.current) ink3 else ink
 
 /* ------------------------------ 色板 ------------------------------ */
 
 /**
- * 浅色「纸白」 `#FBFAF7` 底 + `#16150F` 墨 + `#B3341F` 朱红主色。
+ * 由令牌派生 Material 色板。
  *
- * 与 v2 的宣纸米黄（`#FAF6F0` + 赭石 `#9C4A22`）的区别是**用途**
- * 米黄赭石是一套仿古的阅读语言；榜单/搜索/详情是信息页，需要更高的明度分离
- * 才能让发丝线与数字立住。纸白比米黄冷一档，与阅读页的暖米黄内文形成
- * 「封面纸 / 内文纸」的对比。
- *
- * 全部前景色对 `background` 的对比度实测（WCAG 相对亮度）
- *   onSurface 17.52:1 / onSurfaceVariant 6.71:1 / onSurfaceVariant 三级 5.19:1
- *   primary 5.87:1 / onPrimary 6.13:1 / secondary(松绿) 5.85:1 / tertiary(金) 4.83:1
+ * 映射原则：
+ *  - `primary` = 强调色（选中态、进度），**不是**按钮色；按钮走 [ThemeTokens.button]；
+ *  - `secondary` / `tertiary` 一律中性（次级文字 / 数值色），两套主题都不给语义色；
+ *  - 层级靠 surface 系列 + outline 系列分层，占位底单独走 `surfaceContainerHigh`。
  */
-private val LightColors = lightColorScheme(
-    /** 朱红 主操作、选中、排名上升。 */
-    primary = Color(0xFFB3341F),
-    onPrimary = Color.White,
-    /** 朱红浅底 选中芯片、徽标。 */
-    primaryContainer = Color(0xFFF8E6E1),
-    onPrimaryContainer = Color(0xFFB3341F),
-    inversePrimary = Color(0xFFE36A50),
+private fun colorSchemeOf(t: ThemeTokens, dark: Boolean) = if (dark) {
+    darkColorScheme(
+        primary = t.accent,
+        onPrimary = t.onAccent,
+        primaryContainer = t.accentBg,
+        onPrimaryContainer = t.accent,
+        inversePrimary = t.accent,
+        secondary = t.ink2,
+        onSecondary = t.bg,
+        secondaryContainer = t.raised,
+        onSecondaryContainer = t.ink,
+        tertiary = t.score,
+        onTertiary = t.bg,
+        tertiaryContainer = t.raised,
+        onTertiaryContainer = t.ink,
+        background = t.bg,
+        onBackground = t.ink,
+        surface = t.surface,
+        onSurface = t.ink,
+        surfaceVariant = t.raised,
+        onSurfaceVariant = t.ink2,
+        surfaceContainerLowest = t.surface,
+        surfaceContainerLow = t.bg,
+        surfaceContainer = t.raised,
+        surfaceContainerHigh = t.placeholder,
+        surfaceContainerHighest = t.rule,
+        surfaceTint = t.accent,
+        inverseSurface = t.ink,
+        inverseOnSurface = t.bg,
+        outline = t.rule,
+        outlineVariant = t.rule,
+        scrim = Color(0xFF000000),
+        error = Color(0xFFF2B8B5),
+        onError = Color(0xFF601410),
+        errorContainer = Color(0xFF8C1D18),
+        onErrorContainer = Color(0xFFF9DEDC),
+    )
+} else {
+    lightColorScheme(
+        primary = t.accent,
+        onPrimary = t.onAccent,
+        primaryContainer = t.accentBg,
+        onPrimaryContainer = t.accent,
+        inversePrimary = t.accent,
+        secondary = t.ink2,
+        onSecondary = t.surface,
+        secondaryContainer = t.raised,
+        onSecondaryContainer = t.ink,
+        tertiary = t.score,
+        onTertiary = t.surface,
+        tertiaryContainer = t.raised,
+        onTertiaryContainer = t.ink,
+        background = t.bg,
+        onBackground = t.ink,
+        surface = t.surface,
+        onSurface = t.ink,
+        surfaceVariant = t.raised,
+        onSurfaceVariant = t.ink2,
+        surfaceContainerLowest = t.surface,
+        surfaceContainerLow = t.bg,
+        surfaceContainer = t.raised,
+        surfaceContainerHigh = t.placeholder,
+        surfaceContainerHighest = t.rule,
+        surfaceTint = t.accent,
+        inverseSurface = t.ink,
+        inverseOnSurface = t.bg,
+        outline = t.rule,
+        outlineVariant = t.rule,
+        scrim = Color(0xFF16150F),
+        error = Color(0xFFB3261E),
+        onError = Color.White,
+        errorContainer = Color(0xFFF9DEDC),
+        onErrorContainer = Color(0xFF410E0B),
+    )
+}
 
-    /** 松绿 排名下降、「已读」这类收敛状态。中文语境红涨绿跌。 */
-    secondary = Color(0xFF3F6B52),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE4EDE6),
-    onSecondaryContainer = Color(0xFF2C4A39),
-
-    /** 藏金 评分、前三名序号。 */
-    tertiary = Color(0xFF8A6A1F),
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFBF4E2),
-    onTertiaryContainer = Color(0xFF5E4813),
-
-    background = Color(0xFFFBFAF7),
-    onBackground = Color(0xFF16150F),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF16150F),
-    /** 卡片内的次级面，用于骨架占位与内嵌块。 */
-    surfaceVariant = Color(0xFFF4F2EC),
-    /** 次要文字 6.71:1；三级文字另用 [Ink3]。 */
-    onSurfaceVariant = Color(0xFF5C594F),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF8F7F4),
-    surfaceContainer = Color(0xFFF4F2EC),
-    surfaceContainerHigh = Color(0xFFEDEAE2),
-    surfaceContainerHighest = Color(0xFFE6E2D8),
-    surfaceTint = Color(0xFFB3341F),
-    inverseSurface = Color(0xFF1F1D18),
-    inverseOnSurface = Color(0xFFF8F7F4),
-
-    /** 可交互边界（输入框描边）。 */
-    outline = Color(0xFFD3CEC1),
-    /** 发丝分隔线。 */
-    outlineVariant = Color(0xFFE6E2D8),
-    scrim = Color(0xFF16150F),
-    error = Color(0xFFB3261E),
-    onError = Color.White,
-    errorContainer = Color(0xFFF9DEDC),
-    onErrorContainer = Color(0xFF410E0B),
-)
+/* ------------------------------ 字号阶梯 ------------------------------ */
 
 /**
- * 三级文字与「持平」标记。
+ * 云台：全无衬线，页头 26、标题 20/16、正文 14/13、元信息 12/11。
  *
- * 不能直接用 `onSurfaceVariant` 那个是 6.71:1，用作序号、单位、元信息时
- * 视线重量会和正文抢。`#6E6A5C` 在纸白上是 5.19:1、在白卡上是 5.41:1，
- * 刚好过 AA 又明显退后一层。
+ * 中文字形的字面框比西文满，同样的 pt 在中文里看着更大，
+ * 所以基准比 M3 默认值低一档；行高按中文行文取 1.5–1.75 倍。
  */
-val Ink3 = Color(0xFF6E6A5C)
-
-/** 排名下降 / 收敛态。与 `secondary` 同值，给非 Material 组件直接用。 */
-val DownGreen = Color(0xFF3F6B52)
-
-/** 评分与前三名序号。 */
-val RankGold = Color(0xFF8A6A1F)
-
-/** 深色（夜灯） 近黑暖灰底，浅朱红主色，正文不用纯白以免眩光。 */
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFFE36A50),
-    onPrimary = Color(0xFF3D1108),
-    primaryContainer = Color(0xFF5E2318),
-    onPrimaryContainer = Color(0xFFFFDAD1),
-    inversePrimary = Color(0xFFB3341F),
-
-    secondary = Color(0xFFA8C7AE),
-    onSecondary = Color(0xFF1B3527),
-    secondaryContainer = Color(0xFF2E4C3A),
-    onSecondaryContainer = Color(0xFFC5E5CB),
-
-    tertiary = Color(0xFFE0C078),
-    onTertiary = Color(0xFF3E2E04),
-    tertiaryContainer = Color(0xFF5A450E),
-    onTertiaryContainer = Color(0xFFFCDD93),
-
-    background = Color(0xFF14120F),
-    onBackground = Color(0xFFE8E1D6),
-    surface = Color(0xFF1C1A16),
-    onSurface = Color(0xFFE8E1D6),
-    surfaceVariant = Color(0xFF26231E),
-    onSurfaceVariant = Color(0xFFB5ABA0),
-    surfaceContainerLowest = Color(0xFF100E0C),
-    surfaceContainerLow = Color(0xFF1A1814),
-    surfaceContainer = Color(0xFF211E1A),
-    surfaceContainerHigh = Color(0xFF2B2822),
-    surfaceContainerHighest = Color(0xFF363129),
-    surfaceTint = Color(0xFFE36A50),
-    inverseSurface = Color(0xFFE8E1D6),
-    inverseOnSurface = Color(0xFF2A2621),
-
-    outline = Color(0xFF3B352D),
-    outlineVariant = Color(0xFF4A4239),
-    scrim = Color(0xFF000000),
-    error = Color(0xFFF2B8B5),
-    onError = Color(0xFF601410),
-    errorContainer = Color(0xFF8C1D18),
-    onErrorContainer = Color(0xFFF9DEDC),
+private val ConsoleTypography = Typography(
+    displayLarge = style(Sans, 26, 32, FontWeight.Bold),
+    displayMedium = style(Sans, 26, 32, FontWeight.Bold),
+    displaySmall = style(Sans, 22, 28, FontWeight.Bold),
+    headlineLarge = style(Sans, 20, 28, FontWeight.Bold),
+    headlineMedium = style(Sans, 20, 28, FontWeight.Bold),
+    headlineSmall = style(Sans, 16, 24, FontWeight.SemiBold),
+    titleLarge = style(Sans, 16, 24, FontWeight.SemiBold),
+    titleMedium = style(Sans, 14, 20, FontWeight.SemiBold),
+    titleSmall = style(Sans, 13, 18, FontWeight.Medium),
+    bodyLarge = style(Sans, 14, 22),
+    bodyMedium = style(Sans, 13, 20),
+    bodySmall = style(Sans, 12, 18),
+    labelLarge = style(Sans, 14, 20, FontWeight.Medium),
+    labelMedium = style(Sans, 12, 16, FontWeight.Medium),
+    labelSmall = style(Sans, 11, 16, FontWeight.Medium),
 )
 
-/** 三级文字在深色下的对应值（对 `#14120F` 为 7.24:1）。 */
-val Ink3Dark = Color(0xFFA8A096)
+/** 墨白：页头与大号数字用衬线（38/46、28/36），正文与元信息仍用无衬线。 */
+private val InkTypography = Typography(
+    displayLarge = style(Serif, 38, 46, FontWeight.Bold),
+    displayMedium = style(Serif, 38, 46, FontWeight.Bold),
+    displaySmall = style(Serif, 28, 36, FontWeight.Bold),
+    headlineLarge = style(Serif, 28, 36, FontWeight.Bold),
+    headlineMedium = style(Serif, 20, 28, FontWeight.SemiBold),
+    headlineSmall = style(Sans, 15, 22, FontWeight.SemiBold),
+    titleLarge = style(Sans, 15, 22, FontWeight.SemiBold),
+    titleMedium = style(Sans, 14, 22, FontWeight.Medium),
+    titleSmall = style(Sans, 13, 20, FontWeight.Medium),
+    bodyLarge = style(Sans, 14, 22),
+    bodyMedium = style(Sans, 14, 22),
+    bodySmall = style(Sans, 12, 18),
+    labelLarge = style(Sans, 13, 18, FontWeight.Medium),
+    labelMedium = style(Sans, 12, 18, FontWeight.Medium),
+    labelSmall = style(Sans, 11, 16, FontWeight.Medium),
+)
 
-/** 按当前主题取三级文字色。 */
+private fun typographyOf(theme: AppTheme): Typography = when (theme) {
+    AppTheme.CONSOLE -> ConsoleTypography
+    AppTheme.INK -> InkTypography
+}
+
+private fun shapesOf(t: ThemeTokens) = Shapes(
+    extraSmall = RoundedCornerShape(t.radiusChip),
+    small = RoundedCornerShape(t.radiusChip),
+    medium = RoundedCornerShape(t.radiusCard),
+    large = RoundedCornerShape(t.radiusCover),
+    extraLarge = RoundedCornerShape(t.radiusSheet),
+)
+
+/* ------------------------------ 便捷访问器 ------------------------------ */
+
+/** 三级文字（序号、单位、元信息）。随主题与明暗走。 */
 val ink3: Color
-    @Composable get() = if (isSystemInDarkTheme()) Ink3Dark else Ink3
+    @Composable get() = LocalTokens.current.ink3
 
-/** 按当前主题取「评分/前三名」色。 */
-val rankGold: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(0xFFE0C078) else RankGold
+/** 评分等数值色。中性，不与强调色抢。 */
+val scoreColor: Color
+    @Composable get() = LocalTokens.current.score
 
-/** 按当前主题取「下降」色。 */
-val downGreen: Color
-    @Composable get() = if (isSystemInDarkTheme()) Color(0xFFA8C7AE) else DownGreen
+/** 发丝线 / 描边色。 */
+val hairline: Color
+    @Composable get() = LocalTokens.current.rule
 
+/* ------------------------------ 主题入口 ------------------------------ */
+
+/**
+ * 应用外壳主题。
+ *
+ * @param prefs 主题与明暗偏好；明暗默认跟随系统。
+ */
 @Composable
-fun XReadTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (dark) DarkColors else LightColors,
-        typography = AppTypography,
-        shapes = AppShapes,
-        content = content,
-    )
+fun XReadTheme(prefs: ThemePrefs, content: @Composable () -> Unit) {
+    val dark = prefs.isDark(isSystemInDarkTheme())
+    val tokens = tokensOf(prefs.theme, dark)
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalTokens provides tokens,
+        LocalAppTheme provides prefs.theme,
+        LocalDark provides dark,
+    ) {
+        MaterialTheme(
+            colorScheme = colorSchemeOf(tokens, dark),
+            typography = typographyOf(prefs.theme),
+            shapes = shapesOf(tokens),
+            content = content,
+        )
+    }
+}
+
+/**
+ * 强制明暗的局部外壳（短剧等沉浸页用）。
+ *
+ * 主题沿用外层 [LocalAppTheme]；外层没有主题时回落默认主题。
+ */
+@Composable
+fun XReadTheme(dark: Boolean, content: @Composable () -> Unit) {
+    val theme = LocalAppTheme.current
+    val tokens = tokensOf(theme, dark)
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalTokens provides tokens,
+        LocalAppTheme provides theme,
+        LocalDark provides dark,
+    ) {
+        MaterialTheme(
+            colorScheme = colorSchemeOf(tokens, dark),
+            typography = typographyOf(theme),
+            shapes = shapesOf(tokens),
+            content = content,
+        )
+    }
 }

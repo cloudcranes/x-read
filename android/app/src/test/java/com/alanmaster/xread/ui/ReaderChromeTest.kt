@@ -10,7 +10,7 @@ import org.junit.Test
  * v2 把阅读页的坐标从「散落在各处的常量」收敛成 [ReaderMetrics]：
  *  - 正文左右边距 20dp（v1 是 24dp）
  *  - 中央 60% 区域点按才切换 chrome（v1 是 40%）
- *  - 底栏四动作：目录 / 设置 / 听书 / 夜间
+ *  - 底栏四动作：目录 / 段评 / 设置 / 听书（v4 起「夜间」移入顶栏更多菜单）
  *
  * 这些值散在 Compose 代码里很容易被下一个改动悄悄改掉，
  * 所以用纯函数 + 常量把边界钉住。
@@ -26,7 +26,7 @@ class ReaderChromeTest {
 
     @Test fun bottomBarHasFourActions() {
         assertEquals(4, ReaderMetrics.bottomActions.size)
-        assertEquals(listOf("目录", "设置", "听书", "夜间"), ReaderMetrics.bottomActions)
+        assertEquals(listOf("目录", "段评", "设置", "听书"), ReaderMetrics.bottomActions)
     }
 
     /** 中央点按区间的左右边界必须各占屏宽 20%。 */

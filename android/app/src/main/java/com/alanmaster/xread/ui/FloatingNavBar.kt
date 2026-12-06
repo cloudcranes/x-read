@@ -1,5 +1,6 @@
 package com.alanmaster.xread.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alanmaster.xread.data.AppTheme
 
 /** 悬浮底栏的一项。 */
 data class FloatingNavItem(val icon: ImageVector, val label: String)
@@ -42,11 +43,15 @@ fun FloatingNavBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 云台是「白面 + 细边 + 投影」的胶囊；墨白没有投影，改成 1dp 墨线描边的直角条。
+    val t = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(percent = 50),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 12.dp,
+        shape = if (ink) RoundedCornerShape(t.radiusCard) else RoundedCornerShape(percent = 50),
+        color = t.surface,
+        border = BorderStroke(1.dp, if (ink) t.inkStroke else t.rule),
+        shadowElevation = if (ink) 0.dp else 12.dp,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
@@ -54,20 +59,18 @@ fun FloatingNavBar(
         ) {
             items.forEachIndexed { index, item ->
                 val selected = index == selectedIndex
-                val tint = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
+                val tint = if (selected) t.accent else t.ink2
                 Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(percent = 50))
+                        .clip(
+                            if (ink) RoundedCornerShape(t.radiusChip) else RoundedCornerShape(percent = 50),
+                        )
                         .clickable(role = Role.Tab) { onSelect(index) }
                         .background(
-                            if (selected) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                            } else {
-                                Color.Transparent
+                            when {
+                                !selected -> Color.Transparent
+                                ink -> t.accentBg
+                                else -> t.accent.copy(alpha = 0.12f)
                             },
                         )
                         .padding(horizontal = 12.dp, vertical = 7.dp),

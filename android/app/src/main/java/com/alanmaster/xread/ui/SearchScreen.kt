@@ -29,8 +29,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,10 +60,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import com.alanmaster.xread.data.AppTheme
 import com.alanmaster.xread.data.Book
 import com.alanmaster.xread.data.DramaSeries
 import com.alanmaster.xread.data.ReadCountFormat
@@ -150,7 +154,11 @@ fun SearchScreen(
                         onClick = { onSearch(query) },
                         enabled = query.isNotBlank(),
                     ) {
-                        Text("搜索", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "搜索",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                 },
             )
@@ -175,7 +183,7 @@ fun SearchScreen(
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = Space.gutter)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(Radius.none))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 ) {
                     localSuggestions.forEach { suggestion ->
@@ -238,7 +246,12 @@ fun SearchScreen(
                 loading -> Loading()
                 error.isNotEmpty() -> SearchErrorState(error) { onSearch(query) }
                 dramaEnabled && searchTabType == 11 && dramaResults.isNotEmpty() -> {
-                    SectionHeader("短剧结果", "${dramaResults.size} 部", index = "DRAMA")
+                    ThemedSectionHead(
+                        title = "短剧结果",
+                        hint = "${dramaResults.size} 部",
+                        icon = Icons.Filled.Movie,
+                        tint = SectionTint.Listen,
+                    )
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
                         modifier = Modifier.weight(1f),
@@ -260,7 +273,12 @@ fun SearchScreen(
                         1 -> "综合结果"
                         else -> "小说结果"
                     }
-                    SectionHeader(sectionHint, "${results.size} 本", index = "RESULTS")
+                    ThemedSectionHead(
+                        title = sectionHint,
+                        hint = "${results.size} 本",
+                        icon = Icons.Filled.Search,
+                        tint = SectionTint.Search,
+                    )
                     // 搜索结果是**行**不是网格 同名书很多（「十日终焉」能搜出十几本），
                     // 网格只放得下封面和书名，分不清哪本是要找的；行能多给简介与评分。
                     LazyColumn(
@@ -270,7 +288,7 @@ fun SearchScreen(
                         items(results, key = { it.bookId }) { book ->
                             // 有声书在综合 tab 里也混着，只能按条目自己判断
                             SearchResultRow(book, audio = book.isAudio, onClick = { onOpen(book) })
-                            DividerLine()
+                            InsetHairline()
                         }
                         item(key = "search-more") {
                             SearchMoreFooter(
@@ -332,7 +350,7 @@ private fun LibraryResults(
                 )
                 Text(
                     text = if (total > 0) "已扫描 $scanned / $total 章" else "正在读取书库",
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = Space.sm),
                 )
@@ -357,18 +375,18 @@ private fun LibraryResults(
         contentPadding = PaddingValues(bottom = Space.xxl),
     ) {
         item(key = "library-header") {
-            SectionHeader(
+            ThemedSectionHead(
                 title = "书库结果",
                 hint = if (searching) "${hits.size} 处 继续扫描中" else "${hits.size} 处",
-                index = "LIBRARY",
+                icon = Icons.AutoMirrored.Filled.LibraryBooks,
+                tint = SectionTint.Shelf,
             )
         }
         groups.forEach { (bookId, group) ->
             item(key = "book-$bookId") {
                 Text(
                     text = "${group.first().bookTitle} ${group.size} 处",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -379,7 +397,7 @@ private fun LibraryResults(
             }
             items(group, key = { "${it.chapterId}-${it.paragraphIndex}" }) { hit ->
                 TextHitRow(hit = hit, query = query, onClick = { onOpen(hit) })
-                DividerLine()
+                InsetHairline()
             }
         }
     }
@@ -395,15 +413,14 @@ private fun TextHitRow(hit: TextHit, query: String, onClick: () -> Unit) {
     ) {
         Text(
             text = hit.chapterTitle.ifBlank { "第 ${hit.paragraphIndex + 1} 段" },
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = highlight(hit.snippet, query),
-            fontSize = 13.sp,
-            lineHeight = 20.sp,
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
@@ -487,8 +504,7 @@ internal fun CompactSearchField(
             if (value.isEmpty()) {
                 Text(
                     text = placeholder,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = ink3,
                     maxLines = 1,
                 )
@@ -533,21 +549,25 @@ internal fun CompactSearchField(
  *
  * 听书结果额外标一行「在听 N」 有声书的 readCount 存的是在听人数，
  * 标成「在读」会误导——同一个词在两个 tab 里含义不同。
+ * readCount 只有 > 0 时才画这一段：搜索载荷是否填充在读人数未实测，
+ * 填 0 就整段不出现，不写死假数。
  */
 @Composable
 private fun SearchResultRow(book: Book, audio: Boolean = false, onClick: () -> Unit) {
+    // 封面尺寸随主题 云台行紧凑（44 宽），墨白行松（56 宽）；结构只有一套。
+    val coverWidth = if (LocalAppTheme.current == AppTheme.INK) 56.dp else 44.dp
     Row(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = Space.gutter, vertical = Space.sm),
+            .padding(horizontal = Space.gutter, vertical = Space.md),
         verticalAlignment = Alignment.Top,
     ) {
         BookCover(
             title = book.title,
             coverUrl = book.coverUrl,
             modifier = Modifier
-                .width(52.dp)
+                .width(coverWidth)
                 .aspectRatio(0.74f),
         )
         Column(
@@ -558,9 +578,7 @@ private fun SearchResultRow(book: Book, audio: Boolean = false, onClick: () -> U
         ) {
             Text(
                 text = book.title,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -571,17 +589,19 @@ private fun SearchResultRow(book: Book, audio: Boolean = false, onClick: () -> U
                     book.category.takeIf { it.isNotBlank() },
                     statusLabel(book.status),
                 ).joinToString(" "),
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
+                style = MaterialTheme.typography.labelSmall,
                 color = ink3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (audio && book.readCount > 0) {
+            if (book.readCount > 0) {
                 Text(
-                    text = "在听 ${ReadCountFormat.short(book.readCount)}",
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
+                    text = if (audio) {
+                        "在听 ${ReadCountFormat.short(book.readCount)}"
+                    } else {
+                        "${ReadCountFormat.short(book.readCount)} 在读"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
@@ -589,8 +609,7 @@ private fun SearchResultRow(book: Book, audio: Boolean = false, onClick: () -> U
             if (book.description.isNotBlank()) {
                 Text(
                     text = book.description,
-                    fontSize = 11.sp,
-                    lineHeight = 17.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -601,15 +620,26 @@ private fun SearchResultRow(book: Book, audio: Boolean = false, onClick: () -> U
         if (book.score.isNotBlank()) {
             Text(
                 text = book.score,
-                fontFamily = Serif,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = rankGold,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFeatureSettings = "tnum",
+                ),
+                color = scoreColor,
                 maxLines = 1,
             )
         }
     }
+}
+
+/** 行间发丝线 左缩进到文字列，让封面一列保持干净。 */
+@Composable
+private fun InsetHairline() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = Space.gutter)
+            .height(1.dp)
+            .background(hairline),
+    )
 }
 
 /** 搜索失败态 说明原因 + 一个可点的重试按钮。 */
@@ -630,15 +660,13 @@ private fun SearchErrorState(message: String, onRetry: () -> Unit) {
         )
         Text(
             text = "搜索失败",
-            fontSize = 15.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(top = Space.md),
         )
         Text(
             text = message,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = Space.xs),
         )
@@ -660,9 +688,10 @@ private fun HistoryBlock(
     onRemove: (String) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        SectionHeader(
+        ThemedSectionHead(
             title = "最近搜索",
-            index = "RECENT",
+            icon = Icons.Filled.Bookmark,
+            tint = SectionTint.Shelf,
             action = "清空" to onClear,
         )
         FlowRow(
@@ -705,8 +734,7 @@ private fun HistoryChip(label: String, onClick: () -> Unit, onRemove: () -> Unit
         ) {
             Text(
                 text = label,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -731,14 +759,18 @@ private fun HistoryChip(label: String, onClick: () -> Unit, onRemove: () -> Unit
  * 平常它在发现页占一整块，搬进搜索页后也没必要一直挂着——没点搜索框时，
  * 用户看到的应该是自己搜过什么，而不是「这些词大家都在搜」。
  * 点了搜索框才把热搜词摊开，顺手也能当推荐词用。
+ *
+ * 热搜词只有 `word` 一个字段（`Models.kt:166` 的 `HotWord`），没有热度也没有
+ * 「热」标记，所以这里只画无装饰的纯文字芯片，不编造热度徽标。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HotWordsBlock(words: List<String>, onPick: (String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        SectionHeader(
+        ThemedSectionHead(
             title = "大家在搜",
-            index = "HOT",
+            icon = Icons.Filled.Explore,
+            tint = SectionTint.Discover,
         )
         FlowRow(
             Modifier
@@ -791,14 +823,14 @@ private fun SearchMoreFooter(
                 )
                 Text(
                     text = "正在加载",
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = Space.xs),
                 )
             } else {
                 Text(
                     text = if (exhausted) "已加载全部 $count 本" else "继续下滑自动加载",
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

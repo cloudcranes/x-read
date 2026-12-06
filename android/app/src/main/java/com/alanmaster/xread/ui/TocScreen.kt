@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,63 +28,61 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.GpsFixed
-import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.alanmaster.xread.data.AppTheme
 import com.alanmaster.xread.data.Chapter
 import com.alanmaster.xread.data.OfflineRepo
 import kotlinx.coroutines.launch
 
 /**
- * 章号直达 查询串是纯数字且落在 `1..size` 时，返回该章在**原始目录**里的下标。
+ * 目录页（云台 / 墨白双主题）。
  *
- * 上千章的目录里「滚到第 800 章」要滑几十屏，直接输章号是最短路径。返回 null
- * 有两种情况——不是纯数字（交给标题筛选），或者数字越界（那里没有章节）。
+ * 一套布局 + 主题感知部件：云台（docs/ui-v4/B-console/src/05-toc.html）走
+ * 「目录头 + 概览数字条 + 当前章卡片 + 章节分区头 + 白底行带发丝线」；
+ * 墨白（docs/ui-v4/C-ink/src/05-toc.html）走「大号总章数 + 排序分段 + 当前章一行 + 无框行」。
+ * 两套共用同一份数据流与同一批行部件，只在部件内部按 [LocalAppTheme] 切形态。
+ *
+ * 保留的既有能力（一个都不能丢）
+ * - [chapterJumpIndex]：输入章号直达；筛选框同时支持按标题过滤；
+ * - 长按章节行的缓存菜单（缓存本章 / 缓存后 50 章 / 删除本章缓存）；
+ * - 下拉刷新章节、补全缓存、定位到当前章。
+ *
+ * 真实数据口径：概览数字条只有 总章数 / 已读章数（[readChapterIndex]）/ 当前章；
+ * 没有章节更新时间、没有阅读时长，一概不画。
  */
-internal fun chapterJumpIndex(query: String, size: Int): Int? {
-    if (query.isEmpty() || !query.all { it.isDigit() }) return null
-    val n = query.toIntOrNull() ?: return null
-    return if (n in 1..size) n - 1 else null
-}
+/** LazyColumn 头部固定占位项数；滚动定位要把它加到章节下标上。 */
+private const val TocHeaderItems = 6
 
-/**
- * 目录页。
- *
- * 上千章的目录不能只靠滚动 打开时定位到当前章，过滤时回到顶部让首个命中进视野。
- * 当前章用主色 + 左侧竖条标出，不只靠文字颜色（色弱用户也要能分辨）。
- *
- * v2 调整
- * - **正序 / 倒序**切换 本地状态，不动 MainActivity。倒序时章号跟着走，
- *   列表从最新一章开始——追更的人几乎总是从末尾开始找。
- * - 目录头部**吸顶** 书名 + 章数 + 排序切换始终可见，滚到第 800 章时
- *   还能确认自己看的哪本书。
- * - 行高 48dp，序号右对齐在弱色，当前章强调色 + 左侧 2dp 竖条。
- * - **章号直达** 搜索框里输纯数字（如 `800`）直接滚到第 800 章，不筛列表；
- *   输文字才按标题过滤。939 章的目录滑到第 800 章要几十屏，这是最短路径。
- * - 右下角悬浮「定位到当前章」胶囊按钮 定位过一次后，用户想回当前位置
- *   不必再滚几千行。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TocScreen(
@@ -91,30 +91,20 @@ fun TocScreen(
     currentChapterId: String?,
     onBack: () -> Unit,
     onSelect: (String) -> Unit,
-    /** 已缓存章节的键（[OfflineRepo.chapterKey]），由 ViewModel 一次扫盘得到。 */
     cached: Set<String> = emptySet(),
-    /** 正在补缓存 未缓存的圆点用主色呼吸，表示「进行中」。 */
     downloading: Boolean = false,
-    /** 长按菜单 缓存本章 / 缓存后 [CACHE_BATCH] 章。 */
     onCache: (Chapter, Int) -> Unit = { _, _ -> },
     onUncache: (Chapter) -> Unit = {},
-    /** 点「补全」时把当前窗口补齐（前 2 章 ～ 后 N 章）。 */
     onFillWindow: (() -> Unit)? = null,
-    /**
-     * 目录刷新完成计数 每重拉一次目录 +1。
-     *
-     * 与书架下拉同一个理由——布尔在同一帧里翻转会被合帧吃掉，指示器就收不回来。
-     */
     tocRefreshDone: Int = 0,
-    /** 下拉重拉目录 追更的书常年在长，读者要知道「有没有新章」。 */
     onRefreshChapters: () -> Unit = {},
+    /** 已读到的章节下标（0 起，-1 未知）；只用于「已读章数」与行状态。 */
+    readChapterIndex: Int = -1,
 ) {
+    val ink = LocalAppTheme.current == AppTheme.INK
     var query by remember { mutableStateOf("") }
-    // 倒序 = 从最新一章往回排；默认正序（与上游目录顺序一致）
     var reversed by remember { mutableStateOf(false) }
 
-    // 章号直达 纯数字直接滚到那一章，不筛列表——上下文的相邻章还在，
-    // 读者能顺势继续翻；只有文字查询才过滤。
     val jump = chapterJumpIndex(query.trim(), chapters.size)
     val matched = remember(chapters, query, jump) {
         val q = query.trim()
@@ -124,181 +114,163 @@ fun TocScreen(
             else -> chapters.filter { it.title.contains(q, ignoreCase = true) }
         }
     }
-    // 倒序时把整个列表反过来；章号仍按**原始顺序**编号，翻转后不会串号
-    val ordered = remember(matched, reversed) {
-        if (reversed) matched.reversed().toList() else matched
-    }
-    // 章号 = 该章在全书里的序号（与筛选、排序无关），过滤后不能重排
+    val ordered = remember(matched, reversed) { if (reversed) matched.reversed().toList() else matched }
     val ordinals = remember(chapters) {
-        val map = HashMap<String, Int>(chapters.size)
-        chapters.forEachIndexed { i, c -> map[c.id] = i + 1 }
-        map
+        HashMap<String, Int>(chapters.size).also { m -> chapters.forEachIndexed { i, c -> m[c.id] = i + 1 } }
     }
-
-    // 呼吸灯 只用于「下载中」的空心圆点，恒定成本，不随列表长度变化
+    val rangeText = remember(ordered, ordinals, reversed) {
+        val ords = ordered.mapNotNull { ordinals[it.id] }
+        if (ords.isEmpty()) {
+            ""
+        } else {
+            val lo = ords.min()
+            val hi = ords.max()
+            val order = if (reversed) "倒序" else "正序"
+            if (lo == hi) "$order · 第 $lo 章" else "$order · 第 $lo – $hi 章"
+        }
+    }
     val haptic = rememberHaptic()
     val pulse by rememberInfiniteTransition(label = "toc-pulse").animateFloat(
         initialValue = 0.25f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(
+            tween(durationMillis = 900, easing = LinearEasing),
+            RepeatMode.Reverse,
+        ),
         label = "toc-pulse-alpha",
     )
     var menuFor by remember { mutableStateOf<String?>(null) }
-
-    // 已缓存计数只统计目录里真实存在的章 删书后残留的键不算
-    val cachedCount = remember(cached, chapters) {
-        chapters.count { OfflineRepo.chapterKey(it.id) in cached }
-    }
+    val cachedCount = remember(cached, chapters) { chapters.count { OfflineRepo.chapterKey(it.id) in cached } }
     val listState = rememberLazyListState()
-    // 悬浮「定位到当前章」是在 click 回调里滚动，需要显式作用域
     val scope = rememberCoroutineScope()
-    // 打开目录时定位到当前章 上千章的目录每次从第 1 章滚起等于不可用。
-    // 旧实现把 filtered.size 当 key，每输入一个字都重新定位回当前章
-    // 当前章命中就跳走、不命中就完全不滚，等于筛选时无法看到首个命中。
+
+    val total = chapters.size
+    val currentOrdinal = currentChapterId?.let { ordinals[it] } ?: 0
+    val readChapters = if (readChapterIndex >= 0) (readChapterIndex + 1).coerceIn(0, total) else -1
+    val progressBase = if (readChapters >= 0) readChapters else currentOrdinal
+    val progress = if (total > 0) (progressBase.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+
+    // 当前章变化 / 章节到齐：滚到当前章（头部占位项要算进去）。
     LaunchedEffect(currentChapterId, chapters.size) {
         val target = currentChapterId ?: return@LaunchedEffect
-        if (target.isEmpty() || chapters.isEmpty()) return@LaunchedEffect
         val idx = ordered.indexOfFirst { it.id == target }
-        if (idx >= 0) listState.scrollToItem(idx)
+        if (idx >= 0) listState.scrollToItem(TocHeaderItems + idx)
     }
-    // 查询变化后 章号直达滚到那一章，文字筛选回到顶部让首个命中进视野，
-    // 清空则回到当前章——否则清完筛选会停在全书第 1 章，和上面的 CURRENT 对不上。
+    // 章号直达滚到那一章；文字筛选回顶；清空筛选回当前章。
     LaunchedEffect(query, reversed) {
         val q = query.trim()
         val j = chapterJumpIndex(q, chapters.size)
         when {
-            j != null -> listState.scrollToItem(if (reversed) chapters.size - 1 - j else j)
+            j != null -> listState.scrollToItem(TocHeaderItems + if (reversed) chapters.size - 1 - j else j)
             q.isNotEmpty() -> listState.scrollToItem(0)
             else -> {
-                val idx = ordered.indexOfFirst { it.id == currentChapterId }
-                if (idx >= 0) listState.scrollToItem(idx)
+                val target = currentChapterId ?: return@LaunchedEffect
+                val idx = ordered.indexOfFirst { it.id == target }
+                if (idx >= 0) listState.scrollToItem(TocHeaderItems + idx)
             }
         }
     }
-    // 切换排序方向后当前章可能跑到别处，重新定位一次，免得看起来像「章丢了」。
-    // 章号直达生效时上面那条已经负责滚动，这里让路。
+    // 只切正倒序：章号直达生效时不动，否则重新定位到当前章。
     LaunchedEffect(reversed) {
-        if (chapterJumpIndex(query.trim(), chapters.size) != null) return@LaunchedEffect
+        val q = query.trim()
+        if (chapterJumpIndex(q, chapters.size) != null) return@LaunchedEffect
         val target = currentChapterId ?: return@LaunchedEffect
         val idx = ordered.indexOfFirst { it.id == target }
-        if (idx >= 0) listState.scrollToItem(idx)
+        if (idx >= 0) listState.scrollToItem(TocHeaderItems + idx)
     }
 
     Scaffold(
         topBar = {
             XReadTopBar(
-                title = "目录",
-                subtitle = bookTitle.ifBlank { "共 ${chapters.size} 章" },
+                title = if (ink) "目录" else bookTitle.ifBlank { "目录" },
                 onBack = onBack,
             )
-        }
+        },
     ) { padding ->
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            // 下拉 = 重拉目录。放在 LazyColumn 外层 空目录（新书还没章节）也得能下拉。
+        Box(Modifier.fillMaxSize().padding(padding)) {
             var pullRefreshing by remember { mutableStateOf(false) }
             LaunchedEffect(tocRefreshDone) { pullRefreshing = false }
             PullToRefreshBox(
                 isRefreshing = pullRefreshing,
-                onRefresh = {
-                    pullRefreshing = true
-                    onRefreshChapters()
-                },
+                onRefresh = { pullRefreshing = true; onRefreshChapters() },
                 modifier = Modifier.fillMaxSize(),
             ) {
-            Column(Modifier.fillMaxSize()) {
-                // 工具行 章节总数 + 正序/倒序切换
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .padding(horizontal = Space.gutter),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "共 ${chapters.size} 章" +
-                            if (query.isNotBlank() && jump == null) " 匹配 ${ordered.size}" else "" +
-                            if (cached.isNotEmpty()) " 已缓存 $cachedCount" else "",
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = ink3,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (onFillWindow != null && cachedCount < chapters.size) {
-                        TextButton(
-                            onClick = onFillWindow,
-                            contentPadding = PaddingValues(horizontal = Space.sm),
-                        ) {
-                            Text("补全", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    OrderToggle(reversed = reversed, onToggle = { reversed = !reversed })
-                }
-                CompactSearchField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = "章号直达，或筛选章节标题",
-                    modifier = Modifier.padding(horizontal = Space.gutter, vertical = Space.xs),
-                )
-                // 统计条 把筛选区与长列表切开，同时说明「当前在第几章」
-                val currentOrdinal = ordinals[currentChapterId] ?: 0
-                if (currentOrdinal > 0) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .padding(horizontal = Space.gutter, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "CURRENT",
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            letterSpacing = 1.2.sp,
-                            color = ink3,
-                        )
-                        Text(
-                            text = " 第 $currentOrdinal 章",
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Box(Modifier.weight(1f))
-                        Text(
-                            text = "$currentOrdinal / ${chapters.size}",
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            color = ink3,
-                        )
-                    }
-                }
-                if (ordered.isEmpty()) {
-                    EmptyHint("没有匹配的章节")
-                } else {
+                Column(Modifier.fillMaxSize()) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = Space.huge),
                     ) {
-                        itemsIndexed(ordered, key = { _, c -> c.id }) { _, c ->
+                        item(key = "toc-head") {
+                            TocHeadBlock(
+                                bookTitle = bookTitle,
+                                total = total,
+                                reversed = reversed,
+                                onToggleOrder = { reversed = !reversed },
+                            )
+                        }
+                        item(key = "toc-overview") {
+                            // 云台：概览数字条（只有三格真实数据）。墨白用大号总章数代替，不重复画。
+                            if (!ink) {
+                                val ovItems = buildList {
+                                    add("$total" to "总章数")
+                                    if (readChapters >= 0) add("$readChapters" to "已读")
+                                    if (currentOrdinal > 0) add("$currentOrdinal" to "当前")
+                                }
+                                OverviewStats(
+                                    items = ovItems,
+                                    modifier = Modifier.padding(horizontal = Space.gutter),
+                                )
+                            }
+                        }
+                        item(key = "toc-current") {
+                            TocCurrentBar(
+                                currentOrdinal = currentOrdinal,
+                                total = total,
+                                readChapters = readChapters,
+                                progress = progress,
+                            )
+                        }
+                        item(key = "toc-section") {
+                            if (!ink) TocSectionHead(rangeText = rangeText)
+                        }
+                        item(key = "toc-search") {
+                            CompactSearchField(
+                                value = query,
+                                onValueChange = { query = it },
+                                placeholder = "章号直达，或筛选章节标题",
+                                modifier = Modifier.padding(horizontal = Space.gutter, vertical = Space.xs),
+                            )
+                        }
+                        item(key = "toc-meta") {
+                            TocMetaRow(
+                                total = total,
+                                matchedCount = ordered.size,
+                                filtered = query.isNotBlank() && jump == null,
+                                cachedCount = cachedCount,
+                                onFillWindow = onFillWindow,
+                            )
+                        }
+                        if (ordered.isEmpty()) {
+                            item(key = "toc-empty") { EmptyHint("没有匹配的章节") }
+                        }
+                        itemsIndexed(ordered, key = { _, c -> c.id }) { index, c ->
                             val active = c.id == currentChapterId
+                            val ordinal = ordinals[c.id] ?: 0
                             val key = OfflineRepo.chapterKey(c.id)
                             TocRow(
                                 title = c.title.ifEmpty { c.id },
-                                ordinal = ordinals[c.id] ?: 0,
+                                ordinal = ordinal,
                                 active = active,
+                                read = readChapters >= 0 && ordinal in 1..readChapters,
+                                locked = c.locked,
                                 cached = key in cached,
                                 downloading = downloading,
                                 pulse = pulse,
                                 menuOpen = menuFor == c.id,
+                                showDivider = !ink && index < ordered.lastIndex,
                                 onClick = { onSelect(c.id) },
-                                onLongClick = {
-                                    haptic.medium()
-                                    menuFor = c.id
-                                },
+                                onLongClick = { haptic.medium(); menuFor = c.id },
                                 onDismissMenu = { menuFor = null },
                                 onCacheOne = { menuFor = null; onCache(c, 1) },
                                 onCacheBatch = { menuFor = null; onCache(c, CACHE_BATCH) },
@@ -309,16 +281,12 @@ fun TocScreen(
                 }
             }
 
-            // 悬浮「定位到当前章」 定位过一次之后，回到当前位置不必再滚几千行
             val currentIndex = ordered.indexOfFirst { it.id == currentChapterId }
-            if (currentIndex >= 0 && currentIndex > 2) {
+            if (currentIndex > 2) {
                 LocateButton(
-                    onClick = { scope.launch { listState.animateScrollToItem(currentIndex) } },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(Space.gutter),
+                    onClick = { scope.launch { listState.animateScrollToItem(TocHeaderItems + currentIndex) } },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(Space.gutter),
                 )
-            }
             }
         }
     }
@@ -328,25 +296,299 @@ fun TocScreen(
 private const val CACHE_BATCH = 50
 
 /**
- * 目录行 缓存圆点 + 章名 + 右侧章号。
- *
- * 当前章 主色文字 + 左侧 2dp 竖条 + 极浅的强调底色。
- * 三重信号（颜色 / 竖条 / 底色）任一失效也还能辨认。
- *
- * 圆点表达缓存状态，用**形状**而不只是颜色区分有无（色弱也分得出）
- * 实心弱色 = 已缓存，空心 = 未缓存，主色呼吸 = 正在补。
- * 长按整行弹菜单，与书架的长按习惯一致，不额外加按钮占行宽。
+ * 章号直达：输入纯数字且落在 1..size 内时返回下标，否则返回 null（调用方按标题筛选处理）。
  */
+internal fun chapterJumpIndex(query: String, size: Int): Int? {
+    if (query.isEmpty() || !query.all { it.isDigit() }) return null
+    val n = query.toIntOrNull() ?: return null
+    return if (n in 1..size) n - 1 else null
+}
+
+/* ---------------------------------------------------------------- 头部 */
+
+@Composable
+private fun TocHeadBlock(
+    bookTitle: String,
+    total: Int,
+    reversed: Boolean,
+    onToggleOrder: () -> Unit,
+) {
+    val t = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
+    val options = listOf("正序", "倒序")
+    val selected = if (reversed) "倒序" else "正序"
+    if (ink) {
+        // 墨白：44px 级大号总章数 + 右侧书名，下面单独一行排序分段。
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = "$total",
+                    style = MaterialTheme.typography.displayMedium,
+                    color = t.ink,
+                )
+                Text(
+                    text = " 章",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = t.ink2,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                Spacer(Modifier.weight(1f))
+                if (bookTitle.isNotBlank()) {
+                    Text(
+                        text = bookTitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = Space.sm, bottom = 6.dp),
+                    )
+                }
+            }
+            SegmentedRow(
+                options = options,
+                selected = selected,
+                onSelect = { onToggleOrder() },
+                modifier = Modifier.fillMaxWidth().padding(top = Space.sm),
+            )
+        }
+    } else {
+        // 云台：「目录」+「共 N 章」+ 右侧排序分段。
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "目录",
+                style = MaterialTheme.typography.headlineMedium,
+                color = t.ink,
+            )
+            Text(
+                text = "共 $total 章",
+                style = MaterialTheme.typography.bodySmall,
+                color = t.ink3,
+                modifier = Modifier.padding(start = Space.sm),
+            )
+            Spacer(Modifier.weight(1f))
+            SegmentedRow(
+                options = options,
+                selected = selected,
+                onSelect = { onToggleOrder() },
+                modifier = Modifier.width(168.dp),
+            )
+        }
+    }
+}
+
+/** 当前章 / 进度。云台是卡片，墨白是一行文字 + 进度条。 */
+@Composable
+private fun TocCurrentBar(
+    currentOrdinal: Int,
+    total: Int,
+    readChapters: Int,
+    progress: Float,
+) {
+    val t = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
+    if (total <= 0) return
+    val pct = (progress * 100f).toInt().coerceIn(0, 100)
+    val readText = when {
+        readChapters >= 0 -> "已读 $readChapters 章"
+        currentOrdinal > 0 -> "读到第 $currentOrdinal 章"
+        else -> "尚未开始阅读"
+    }
+    if (ink) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = buildAnnotatedString {
+                        if (currentOrdinal > 0) {
+                            append("当前第 ")
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = t.ink)) {
+                                append("$currentOrdinal")
+                            }
+                            append(" 章 / 共 ")
+                        } else {
+                            append("共 ")
+                        }
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = t.ink)) {
+                            append("$total")
+                        }
+                        append(" 章")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = t.ink2,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "$pct%",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = t.ink,
+                )
+            }
+            ProgressHairline(
+                progress = progress,
+                modifier = Modifier.fillMaxWidth().padding(top = Space.sm),
+                color = t.accent,
+                trackColor = t.rule,
+            )
+        }
+    } else {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm),
+            shape = RoundedCornerShape(Radius.none),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, t.rule),
+        ) {
+            Column(Modifier.padding(Space.card)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                    if (currentOrdinal > 0) {
+                        Text(
+                            text = "当前第",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = t.ink3,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                        Text(
+                            text = " $currentOrdinal",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = t.ink,
+                        )
+                        Text(
+                            text = " 章",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = t.ink3,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "尚未开始阅读",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = t.ink2,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "/ 共 $total 章",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = t.ink3,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                ProgressHairline(
+                    progress = progress,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = Space.sm),
+                    color = t.accent,
+                    trackColor = t.rule,
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(t.accent))
+                    Text(
+                        text = "  $readText",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = t.ink2,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = t.ink3,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 云台的章节分区头：分区图标块 + 「章节」+ 右侧显示范围。 */
+@Composable
+private fun TocSectionHead(rangeText: String) {
+    val t = LocalTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionIconBlock(
+            icon = Icons.AutoMirrored.Filled.List,
+            tint = SectionTint.Read,
+            size = 32.dp,
+        )
+        Text(
+            text = "章节",
+            style = MaterialTheme.typography.titleLarge,
+            color = t.ink,
+            modifier = Modifier.padding(start = Space.sm),
+        )
+        Spacer(Modifier.weight(1f))
+        if (rangeText.isNotBlank()) {
+            Text(
+                text = rangeText,
+                style = MaterialTheme.typography.labelMedium,
+                color = t.ink3,
+            )
+        }
+    }
+}
+
+/** 筛选 / 缓存信息 + 补全入口（真实数据：匹配数、已缓存数）。 */
+@Composable
+private fun TocMetaRow(
+    total: Int,
+    matchedCount: Int,
+    filtered: Boolean,
+    cachedCount: Int,
+    onFillWindow: (() -> Unit)?,
+) {
+    val t = LocalTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = buildString {
+                if (filtered) append("匹配 $matchedCount 章")
+                if (filtered) append("  ")
+                append("已缓存 $cachedCount / $total 章")
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = t.ink3,
+            modifier = Modifier.weight(1f),
+        )
+        if (onFillWindow != null && cachedCount < total) {
+            TextButton(
+                onClick = onFillWindow,
+                contentPadding = PaddingValues(horizontal = Space.sm),
+            ) {
+                Text(
+                    text = "补全",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = t.accent,
+                )
+            }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- 章节行 */
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun TocRow(
     title: String,
     ordinal: Int,
     active: Boolean,
+    read: Boolean,
+    locked: Boolean,
     cached: Boolean,
     downloading: Boolean,
     pulse: Float,
     menuOpen: Boolean,
+    showDivider: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onDismissMenu: () -> Unit,
@@ -354,72 +596,100 @@ private fun TocRow(
     onCacheBatch: () -> Unit,
     onUncache: () -> Unit,
 ) {
-    Box {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .background(
-                    if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    else Color.Transparent
-                )
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // 当前章用左侧竖条标出，不只靠文字颜色
-            Box(
-                Modifier
-                    .padding(start = Space.gutter, end = Space.sm)
-                    .width(2.dp)
-                    .height(18.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(
-                        if (active) MaterialTheme.colorScheme.primary else Color.Transparent
-                    ),
-            )
-            Text(
-                text = title,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (active) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            CachedDot(cached = cached, downloading = downloading, pulse = pulse)
-            if (ordinal > 0) {
+    val t = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
+    // 云台 40dp / 序号列 34；墨白 44dp / 序号列 40。
+    val rowHeight = if (ink) 44.dp else 40.dp
+    val noWidth = if (ink) 40.dp else 34.dp
+    val titleStyle = if (ink) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleSmall
+    val noStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+    val statusText = when {
+        active -> "当前"
+        read -> "已读"
+        else -> "未读"
+    }
+    val weight = if (active) FontWeight.SemiBold else FontWeight.Normal
+    val titleColor = when {
+        active -> t.accent
+        read -> t.ink3
+        else -> t.ink
+    }
+    val sideColor = if (active) t.accent else t.ink3
+    val rowBackground = when {
+        active -> t.accentBg
+        ink -> Color.Transparent
+        else -> MaterialTheme.colorScheme.surface
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Box {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(rowHeight)
+                    .background(rowBackground)
+                    .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                    .padding(horizontal = Space.gutter),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = "$ordinal",
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = if (active) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = Space.xs, end = Space.gutter),
+                    text = if (ordinal > 0) "$ordinal" else "",
+                    style = noStyle,
+                    color = sideColor,
+                    fontWeight = weight,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.width(noWidth),
                 )
+                Text(
+                    text = title,
+                    style = titleStyle,
+                    color = titleColor,
+                    fontWeight = weight,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = Space.sm),
+                )
+                if (locked) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "已锁定",
+                        tint = sideColor,
+                        modifier = Modifier.size(14.dp).padding(end = 2.dp),
+                    )
+                }
+                CachedDot(cached = cached, downloading = downloading, pulse = pulse)
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = sideColor,
+                    fontWeight = weight,
+                    modifier = Modifier.padding(end = Space.sm),
+                )
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
+                DropdownMenuItem(
+                    text = { Text("缓存本章", style = MaterialTheme.typography.bodyMedium) },
+                    onClick = onCacheOne,
+                )
+                DropdownMenuItem(
+                    text = { Text("缓存后 $CACHE_BATCH 章", style = MaterialTheme.typography.bodyMedium) },
+                    onClick = onCacheBatch,
+                )
+                if (cached) {
+                    DropdownMenuItem(
+                        text = { Text("删除本章缓存", style = MaterialTheme.typography.bodyMedium) },
+                        onClick = onUncache,
+                    )
+                }
             }
         }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
-            DropdownMenuItem(
-                text = { Text("缓存本章", fontSize = 13.sp) },
-                onClick = onCacheOne,
-            )
-            DropdownMenuItem(
-                text = { Text("缓存后 $CACHE_BATCH 章", fontSize = 13.sp) },
-                onClick = onCacheBatch,
-            )
-            // 没缓存就没有可删的，菜单项一起藏起来，避免点了没反应
-            if (cached) {
-                DropdownMenuItem(
-                    text = { Text("删除本章缓存", fontSize = 13.sp) },
-                    onClick = onUncache,
-                )
-            }
+        if (showDivider) {
+            DividerLine(Modifier.padding(start = 56.dp))
         }
     }
 }
 
-/** 行尾 6dp 缓存标记 实心 = 已缓存，空心 = 未缓存，主色呼吸 = 正在补。 */
 @Composable
 private fun CachedDot(cached: Boolean, downloading: Boolean, pulse: Float) {
     val hollow = !cached && !downloading
@@ -433,62 +703,33 @@ private fun CachedDot(cached: Boolean, downloading: Boolean, pulse: Float) {
             .padding(end = Space.sm)
             .size(6.dp)
             .then(
-                if (hollow) Modifier.border(1.dp, color, CircleShape)
-                else Modifier.background(color, CircleShape)
+                if (hollow) Modifier.border(1.dp, color, CircleShape) else Modifier.background(color, CircleShape),
             ),
     )
 }
 
-/** 正序 / 倒序切换 图标 + 文字，48dp 触控区。 */
-@Composable
-private fun OrderToggle(reversed: Boolean, onToggle: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(Radius.sm))
-            .clickable { onToggle() }
-            .padding(horizontal = Space.sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        androidx.compose.material3.Icon(
-            imageVector = Icons.Filled.SwapVert,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = if (reversed) "倒序" else "正序",
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = Space.xs),
-        )
-    }
-}
-
-/** 右下角悬浮胶囊 定位到当前章。 */
 @Composable
 private fun LocateButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val t = LocalTokens.current
     Row(
         modifier = modifier
             .height(40.dp)
             .clip(RoundedCornerShape(Radius.none))
-            .background(MaterialTheme.colorScheme.primary)
+            .background(t.button)
             .clickable { onClick() }
             .padding(horizontal = Space.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        androidx.compose.material3.Icon(
+        Icon(
             imageVector = Icons.Filled.GpsFixed,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onPrimary,
+            tint = t.onButton,
             modifier = Modifier.size(16.dp),
         )
         Text(
             text = "定位到当前章",
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            color = MaterialTheme.colorScheme.onPrimary,
+            style = MaterialTheme.typography.bodyMedium,
+            color = t.onButton,
             modifier = Modifier.padding(start = Space.xs),
         )
     }
