@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
-import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
@@ -76,7 +75,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -115,7 +113,6 @@ fun ShelfScreen(
     shelfGroups: List<String>,
     /** 现算的自动分组（待读 / 连载中 / 已完结），只列有书的那些。 */
     builtinGroups: List<ShelfGrouping.Group> = emptyList(),
-    totalCount: Int = 0,
     shelfMediaType: String = "all",
     /** 短剧入口总开关；关着时「短剧」这个板块 chip 不出现。 */
     dramaEnabled: Boolean = false,
@@ -153,7 +150,6 @@ fun ShelfScreen(
     onOpen: (Book) -> Unit,
     /** 长按菜单里的「书籍详情」 书架点按是继续读，详情要显式选。 */
     onDetail: (Book) -> Unit = {},
-    onContinue: (Book) -> Unit = {},
     /** 批量操作 多选模式下一次性处理选中的书。 */
     onBatchGroup: (List<Book>) -> Unit = {},
     onBatchRemove: (List<Book>) -> Unit = {},
@@ -163,14 +159,6 @@ fun ShelfScreen(
     onBatchStatus: (List<Book>, String) -> Unit = { _, _ -> },
     shelfStatus: String = ShelfItem.STATUS_READING,
     onStatusFilter: (String) -> Unit = {},
-    /**
-     * 全量书架（未经排序 / 分组 / 状态过滤）。概览的状态分布与「继续阅读」取自它。
-     *
-     * 未接线时只有当前视图可统计：一旦带筛选，状态分布就不准，那几格会直接不画。
-     */
-    shelfAll: List<ShelfItem> = emptyList(),
-    /** 「章节目录」入口；未接线时继续阅读卡的第二个按钮退回「书籍详情」。 */
-    onOpenToc: ((Book) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val viewPrefs = remember {
@@ -185,14 +173,6 @@ fun ShelfScreen(
     val ink = LocalAppTheme.current == AppTheme.INK
     val dramaTab = shelfMediaType == "drama"
     val filtered = shelfStatus != "all" || shelfGroup.isNotBlank() || shelfMediaType != "all"
-    val overview = remember(shelfAll, shelf, totalCount, filtered) {
-        shelfOverview(shelfAll = shelfAll, visible = shelf, totalCount = totalCount, filtered = filtered)
-    }
-    /** 继续阅读 最近真正翻开过的那一本；没读过任何一本时整张卡不出现。 */
-    val continueItem = remember(shelfAll, shelf) {
-        val pool = shelfAll.ifEmpty { shelf }
-        pool.filter { it.lastReadAt > 0 || it.chapterId.isNotBlank() }.maxByOrNull { it.lastReadAt }
-    }
 
     /*
      * 多选。状态留在页面里而不是 ViewModel 这是纯粹的界面态，转屏丢失也无所谓
@@ -275,7 +255,6 @@ fun ShelfScreen(
                             )
                         } else {
                             ShelfPageHead(
-                                overview = overview,
                                 refreshing = refreshing,
                                 sortable = !dramaTab,
                                 sort = shelfSort,
@@ -383,19 +362,6 @@ fun ShelfScreen(
                             }
                         }
                     } else {
-                        /* -------------------- 继续阅读 -------------------- */
-                        if (!selecting && continueItem != null) {
-                            item(key = "continue-${continueItem.book.bookId}") {
-                                Spacer(Modifier.height(Space.lg))
-                                ShelfContinueCard(
-                                    item = continueItem,
-                                    onContinue = { onContinue(continueItem.book) },
-                                    onToc = onOpenToc?.let { toc -> { toc(continueItem.book) } },
-                                    onDetail = { onDetail(continueItem.book) },
-                                )
-                            }
-                        }
-
                         /* -------------------- 在架 -------------------- */
                         item(key = "shelf-section-head") {
                             Spacer(Modifier.height(Space.xl))
@@ -569,57 +535,16 @@ fun ShelfScreen(
     }
 }
 
-/* --------------------------- 概览数字 --------------------------- */
-
-/**
- * 页头概览的四个数。状态分布拿不到全量书架时是 null——那一格直接不画，
- * 而不是拿过滤后的结果充数（过滤到「在读」时「读完」会显示 0，那是假数据）。
- */
-private class ShelfOverview(
-    val total: Int,
-    val reading: Int?,
-    val done: Int?,
-    val want: Int?,
-) {
-    /** 云台概览条：藏书 / 在读 / 读完，缺哪格就不传哪格。 */
-    fun stats(): List<Pair<String, String>> = buildList {
-        add(total.toString() to "藏书")
-        reading?.let { add(it.toString() to "在读") }
-        done?.let { add(it.toString() to "读完") }
-    }
-}
-
-private fun shelfOverview(
-    shelfAll: List<ShelfItem>,
-    visible: List<ShelfItem>,
-    totalCount: Int,
-    filtered: Boolean,
-): ShelfOverview {
-    val total = if (totalCount > 0) totalCount else visible.size
-    val source = when {
-        shelfAll.isNotEmpty() -> shelfAll
-        filtered -> null
-        else -> visible
-    }
-    return ShelfOverview(
-        total = total,
-        reading = source?.count { it.status == ShelfItem.STATUS_READING },
-        done = source?.count { it.status == ShelfItem.STATUS_DONE },
-        want = source?.count { it.status == ShelfItem.STATUS_WANT },
-    )
-}
-
 /* --------------------------- 页头 --------------------------- */
 
 /**
- * 页头 日期眉题 → 大标题 → 入口图标 → 概览数字。
+ * 页头 日期眉题 → 大标题 → 入口图标。
  *
  * 入口按设计稿是 刷新 / 排序 / 分组 三枚；搜索在设计稿里没有位置，
  * 但 [onSearch] 是真实入口，收成第四枚图标而不是砍掉。
  */
 @Composable
 private fun ShelfPageHead(
-    overview: ShelfOverview,
     refreshing: Boolean,
     sortable: Boolean,
     sort: String,
@@ -632,7 +557,6 @@ private fun ShelfPageHead(
     onSearch: () -> Unit,
 ) {
     val tokens = LocalTokens.current
-    val ink = LocalAppTheme.current == AppTheme.INK
     val today = remember {
         SimpleDateFormat("M 月 d 日 · EEEE", Locale.CHINA).format(Date())
     }
@@ -770,9 +694,6 @@ private fun ShelfPageHead(
                 }
             }
         }
-        Spacer(Modifier.height(Space.lg))
-        // 墨白用大号等宽数字做骨架，云台用等分数字条——同一个 overview，两种呈现。
-        if (ink) ShelfHeadNums(overview) else OverviewStats(overview.stats())
     }
 }
 
@@ -793,215 +714,6 @@ private fun ShelfHeadButton(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
-    }
-}
-
-/** 墨白的数字骨架：左边「N 本在架」，右边在读 / 读完 / 想读三个小数字。 */
-@Composable
-private fun ShelfHeadNums(overview: ShelfOverview) {
-    val tokens = LocalTokens.current
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = overview.total.toString(),
-                style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum"),
-                color = tokens.ink,
-            )
-            Text(
-                text = "本在架",
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
-                color = tokens.ink3,
-                modifier = Modifier.padding(start = 3.dp, bottom = 6.dp),
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(Space.lg),
-            modifier = Modifier.padding(bottom = 6.dp),
-        ) {
-            listOfNotNull(
-                overview.reading?.let { it to "在读" },
-                overview.done?.let { it to "读完" },
-                overview.want?.let { it to "想读" },
-            ).forEach { (value, label) ->
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = value.toString(),
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.ink,
-                    )
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = tokens.ink3,
-                        modifier = Modifier.padding(start = 3.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/* --------------------------- 继续阅读 --------------------------- */
-
-/**
- * 继续阅读卡 全页唯一带强调边框的重点块。
- *
- * 只写段落口径（读到第 N 段）与百分比：ShelfItem 里没有当前章在目录中的序号。
- */
-@Composable
-private fun ShelfContinueCard(
-    item: ShelfItem,
-    onContinue: () -> Unit,
-    onToc: (() -> Unit)?,
-    onDetail: () -> Unit,
-) {
-    val tokens = LocalTokens.current
-    val ink = LocalAppTheme.current == AppTheme.INK
-    val book = item.book
-    val progress = shelfProgress(item)
-    val pct = progress?.let { (it * 100).toInt() }
-    val ago = relativeTime(item.lastReadAt)
-    val line = listOfNotNull(
-        book.author.takeIf { it.isNotBlank() },
-        shelfReadText(item),
-    ).joinToString(" · ")
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Space.gutter),
-        shape = RoundedCornerShape(Radius.none),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, if (ink) tokens.inkStroke else tokens.rule),
-    ) {
-        Column {
-            Row(Modifier.padding(Space.lg)) {
-                BookCover(
-                    title = book.title,
-                    coverUrl = book.coverUrl,
-                    modifier = Modifier
-                        .width(56.dp)
-                        .aspectRatio(0.72f),
-                )
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .padding(start = Space.lg),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SectionIconBlock(
-                            icon = Icons.Filled.Book,
-                            tint = SectionTint.Read,
-                            size = 24.dp,
-                        )
-                        Spacer(Modifier.width(Space.sm))
-                        Text(
-                            text = "继续阅读",
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            letterSpacing = 1.8.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.accent,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        if (ago != null) {
-                            Text(
-                                text = ago,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                                color = tokens.ink3,
-                            )
-                        }
-                    }
-                    Text(
-                        text = book.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = tokens.ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = Space.xs),
-                    )
-                    Text(
-                        text = line,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = tokens.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                    if (progress != null && pct != null) {
-                        Row(
-                            Modifier.padding(top = Space.md),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ShelfProgressBar(progress, Modifier.weight(1f))
-                            Spacer(Modifier.width(Space.sm))
-                            Text(
-                                text = "$pct%",
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                                color = tokens.ink2,
-                            )
-                        }
-                    }
-                }
-            }
-            DividerLine()
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
-            ) {
-                ShelfContButton(
-                    label = "接着读",
-                    primary = true,
-                    onClick = onContinue,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(tokens.rule),
-                )
-                ShelfContButton(
-                    label = if (onToc != null) "章节目录" else "书籍详情",
-                    primary = false,
-                    onClick = onToc ?: onDetail,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ShelfContButton(
-    label: String,
-    primary: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = LocalTokens.current
-    Box(
-        modifier.clickable(onClick = onClick, role = Role.Button),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            fontSize = 13.sp,
-            fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (primary) tokens.accent else tokens.ink2,
-        )
     }
 }
 
@@ -1994,10 +1706,10 @@ private fun shelfProgress(item: ShelfItem): Float? {
 }
 
 /**
- * 读到哪了——只用段落口径。
+ * 读到哪了——章节口径。
  *
- * 书架数据里只有当前章 id 与段落下标，拿不到当前章在目录里的序号，
- * 写「第 N 章」会是假数据。
+ * [ShelfItem.readChapterIndex] 来自 progress.json 的 chapterIndex（0 起），是真实章节序号，
+ * 所以直接写「第 N 章」；只有章节序号未知（老进度数据）时才退回段落口径。
  */
 private fun shelfReadText(item: ShelfItem): String {
     val total = if (item.book.chapterCount > 0) item.book.chapterCount else item.knownChapters
@@ -2005,6 +1717,7 @@ private fun shelfReadText(item: ShelfItem): String {
     val started = item.chapterId.isNotBlank() || item.lastReadAt > 0 || index >= 0
     if (!started) return "尚未开始"
     if (total > 0 && index >= total - 1) return "已读完"
+    if (index >= 0) return "读到第 ${index + 1} 章"
     if (item.chapterId.isNotBlank()) return "读到第 ${item.chapterOffset + 1} 段"
     return "在阅读"
 }
@@ -2020,20 +1733,4 @@ private fun shelfNewChapters(item: ShelfItem, fromServer: Int?): Int? {
     if (item.knownChapters <= 0) return null
     val diff = item.book.chapterCount - item.knownChapters
     return if (diff > 0) diff else null
-}
-
-/* --------------------------- 相对时间 --------------------------- */
-
-/** 「刚刚 / N 分钟前 / N 小时前 / N 天前」；没读过或超过 30 天返回 null。 */
-private fun relativeTime(ms: Long, now: Long = System.currentTimeMillis()): String? {
-    if (ms <= 0) return null
-    val diff = now - ms
-    if (diff < 0) return null
-    return when {
-        diff < 60_000L -> "刚刚"
-        diff < 3_600_000L -> "${diff / 60_000L} 分钟前"
-        diff < 86_400_000L -> "${diff / 3_600_000L} 小时前"
-        diff < 30 * 86_400_000L -> "${diff / 86_400_000L} 天前"
-        else -> null
-    }
 }

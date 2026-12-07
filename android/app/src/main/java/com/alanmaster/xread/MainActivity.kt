@@ -724,14 +724,11 @@ private fun App(
             when (val s = screen) {
                 Screen.Shelf -> ShelfScreen(
                     shelf = state.shelf,
-                    // 概览的状态分布与「继续阅读」必须看全量书架，不能拿过滤后的结果充数。
-                    shelfAll = state.shelfAll,
                     loading = state.loading,
                     shelfSort = state.shelfSort,
                     shelfGroup = state.shelfGroupFilter,
                     shelfGroups = state.shelfAll.map { it.group }.filter { it.isNotBlank() }.distinct().sorted(),
                     builtinGroups = ShelfGrouping.summarize(state.shelfAll),
-                    totalCount = state.shelfAll.size,
                     shelfMediaType = state.shelfMediaType,
                     dramaEnabled = state.dramaEnabled,
                     onSelectMediaType = { vm.setShelfMediaType(it) },
@@ -757,12 +754,6 @@ private fun App(
                     onStatusFilter = { vm.setShelfStatusFilter(it) },
                     updates = state.shelfUpdates,
                     onDetail = openDetail,
-                    // 继续阅读卡的「章节目录」：先把这本书装进 state，目录页只认 state.book / state.chapters。
-                    onOpenToc = { b ->
-                        if (screen !is Screen.Detail && screen !is Screen.Reader) detailOrigin = screen
-                        vm.openBook(b)
-                        screen = Screen.Toc
-                    },
                     refreshing = state.refreshingShelf,
                     onSort = { vm.setShelfSort(it) },
                     onGroupFilter = { vm.setShelfGroupFilter(it) },
@@ -797,11 +788,6 @@ private fun App(
                     onOpen = { b ->
                         readerFromShelf = true
                         vm.openBook(b)
-                        screen = Screen.Reader
-                    },
-                    onContinue = {
-                        readerFromShelf = true
-                        vm.openBook(it)
                         screen = Screen.Reader
                     },
                 )
