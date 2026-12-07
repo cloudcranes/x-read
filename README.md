@@ -7,7 +7,7 @@
 | 版本 | `4.6.0-standalone`（versionCode 36，应用内名称「拾页」） |
 | 包名 | `com.alanmaster.xread.standalone` |
 | 适配 | minSdk 24 / targetSdk 34，仅 arm64-v8a |
-| 体积 | release 约 11 MB（10.6 MiB）：原生 `.so` 5.7 MB（APK 内不再压缩）、三套阅读字体压缩后 2.7 MB、DEX 2.0 MB |
+| 体积 | release 约 11.5 MiB（12,070,467 字节）：原生 `.so` 5.7 MB（APK 内不再压缩）、三套阅读字体压缩后 2.7 MB、DEX 与资源约 3 MB |
 | 界面 | Kotlin + Jetpack Compose，无 WebView |
 | 主题 | 云台 / 墨白两套外壳主题，各带浅色与深色；明暗三档（跟随系统 / 浅色 / 深色），在「我的 → 外观与主题」切换并本机持久化 |
 
