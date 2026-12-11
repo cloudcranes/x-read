@@ -106,7 +106,9 @@ jobs:
           fi
 
       - name: 交付自检前确认证书指纹 secret 非空
-        if: env.KEYSTORE_B64 != ''
+        # 只在 release（打 v* tag 出签名包）时硬性要求指纹 secret；main 的 debug
+        # 构建跳过，避免缺该 secret 把日常构建也拖挂（fail-closed 仅作用于发布）。
+        if: env.KEYSTORE_B64 != '' && startsWith(github.ref, 'refs/tags/v')
         env:
           XREAD_CERT_SHA256: ${{ secrets.XREAD_CERT_SHA256 }}
         run: |
@@ -128,7 +130,9 @@ jobs:
           fi
 
       - name: 交付自检
-        if: env.KEYSTORE_B64 != ''
+        # verify_apk.sh 现在对无指纹场景 fail-closed；只在 release(tag) 出签名包时
+        # 做指纹自检，main 的 debug 包不走此步（debug 证书本就不该过 release 自检）。
+        if: env.KEYSTORE_B64 != '' && startsWith(github.ref, 'refs/tags/v')
         env:
           XREAD_CERT_SHA256: ${{ secrets.XREAD_CERT_SHA256 }}
         run: bash scripts/verify_apk.sh android/app/build/outputs/apk/release/app-release.apk
