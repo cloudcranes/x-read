@@ -147,10 +147,47 @@ class AppUpdateTest {
     }
 
     @Test
-    fun emptyChecksumDoesNotBlockInstall() {
-        assertTrue(AppUpdate.matchesSha256("", "anything"))
-        assertTrue(AppUpdate.matchesSha256("sha256:ABC", "abc"))
-        assertFalse(AppUpdate.matchesSha256("sha256:abc", "abd"))
+    fun emptyChecksumBlocksInstall() {
+        // fail-closed：空期望值一律拒绝，只有精确一致才放行。
+        val h64 = "a".repeat(64)
+        assertFalse(AppUpdate.matchesSha256("", "anything"))
+        assertFalse(AppUpdate.matchesSha256("   ", "abc"))
+        assertTrue(AppUpdate.matchesSha256("sha256:${h64.uppercase()}", h64))
+        assertFalse(AppUpdate.matchesSha256("sha256:$h64", "b".repeat(64)))
+        // 期望值长度不对（截断/错串）一律拒绝，防止短错串等值误判。
+        assertFalse(AppUpdate.matchesSha256("sha256:abc", "abc"))
+    }
+
+    @Test
+    fun manifestSignatureParsedAndClassified() {
+        // alg=none：无清单签名 → 不可验证，仅靠 sha256/HTTPS。
+        val none = AppUpdate.parse(
+            """{"version":"4.0.0","apkUrl":"https://e/a.apk","sha256":"AA11","sign":{"alg":"none","value":""}}"""
+        )
+        assertEquals("none", none?.signAlg)
+        assertFalse(none!!.hasVerifiableSign)
+        assertFalse(none.declaresButLacksSign)
+
+        // alg=ed25519 且有值：可验证签名。
+        val signed = AppUpdate.parse(
+            """{"version":"4.0.0","apkUrl":"https://e/a.apk","sha256":"AA11","sign":{"alg":"ed25519","value":"zz"}}"""
+        )
+        assertTrue(signed!!.hasVerifiableSign)
+        assertFalse(signed.declaresButLacksSign)
+
+        // 声明了算法却无值：应视为「宣称签名但裸奔」，需拒绝安装。
+        val broken = AppUpdate.parse(
+            """{"version":"4.0.0","apkUrl":"https://e/a.apk","sha256":"AA11","sign":{"alg":"ed25519","value":""}}"""
+        )
+        assertTrue(broken!!.declaresButLacksSign)
+        assertFalse(broken.hasVerifiableSign)
+
+        // 无 sign 字段：signAlg 空，同样不可验证。
+        val noSign = AppUpdate.parse(
+            """{"version":"4.0.0","apkUrl":"https://e/a.apk","sha256":"AA11"}"""
+        )
+        assertTrue(noSign!!.signAlg.isBlank())
+        assertFalse(noSign.hasVerifiableSign)
     }
 
     @Test

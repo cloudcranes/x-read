@@ -21,7 +21,22 @@ data class ReleaseInfo(
     val sizeBytes: Long = 0L,
     /** 小写十六进制；为空表示来源没提供校验和。 */
     val sha256: String = "",
-)
+    /**
+     * 清单签名算法：`"none"` 表示来源没提供清单签名（当前 CI 的中转态），
+     * 空表示清单里根本没有 sign 字段。二者都不构成「可验证的清单签名」。
+     */
+    val signAlg: String = "",
+    /** 清单签名值；为空或 alg=none 时视为无签名，仅能靠 sha256+HTTPS 保证完整性。 */
+    val signValue: String = "",
+) {
+    /** 清单是否携带可验证的签名（alg 既非空也非 none，且值非空）。 */
+    val hasVerifiableSign: Boolean
+        get() = signAlg.isNotBlank() && !signAlg.equals("none", ignoreCase = true) && signValue.isNotBlank()
+
+    /** 声明了签名算法却是 none/空值——属于「声称签名但实际裸奔」，需拒绝自动安装。 */
+    val declaresButLacksSign: Boolean
+        get() = signAlg.isNotBlank() && !signAlg.equals("none", ignoreCase = true) && signValue.isBlank()
+}
 
 /**
  * 下载加速通道 把完整 GitHub 直链拼在前缀后面。
@@ -131,6 +146,7 @@ object AppUpdate {
             .ifBlank { root.optString("apkUrl") }
             .ifBlank { root.optString("apk") }
         if (url.isBlank()) return null
+        val sign = root.optJSONObject("sign")
         return ReleaseInfo(
             versionName = version,
             versionCode = root.optInt("versionCode", 0),
@@ -138,6 +154,8 @@ object AppUpdate {
             notes = root.optString("notes").ifBlank { root.optString("body") }.trim(),
             sizeBytes = root.optLong("size", 0L),
             sha256 = shaOf(root.optString("sha256").ifBlank { root.optString("digest") }),
+            signAlg = sign?.optString("alg").orEmpty().trim(),
+            signValue = sign?.optString("value").orEmpty().trim(),
         )
     }
 
@@ -263,9 +281,18 @@ object AppUpdate {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /** 空期望值不校验（来源没给就当放行）；给了就必须一致。 */
+    /**
+     * 校验和必须精确一致，fail-closed。
+     *
+     * 期望值为空（来源没提供 sha256）时**一律返回 false**，不再当放行——
+     * 没有校验和的包无法证明完整性与来源，宁可拒绝安装也不 fail-open。
+     */
     fun matchesSha256(expected: String, actual: String): Boolean {
         val want = shaOf(expected)
-        return want.isEmpty() || want == actual.lowercase()
+        if (want.isEmpty()) return false
+        // SHA-256 十六进制恒为 64 字符；期望值长度不对（截断/错串）直接判否，
+        // 避免「短错串恰好等值」这类理论误判，也让清单写错时更早暴露。
+        if (want.length != 64) return false
+        return want == actual.trim().lowercase()
     }
 }

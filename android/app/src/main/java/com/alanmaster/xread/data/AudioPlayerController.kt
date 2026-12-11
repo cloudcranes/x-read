@@ -208,12 +208,22 @@ class AudioPlayerController(
                     _state.value = _state.value.copy(playing = false, prepared = false,
                         message = "播放失败（$what/$extra）")
                     abandonFocus()
+                    // 异步播放错误后播放器已不可用，必须与同步失败路径对称地释放并置 null，
+                    // 否则反复出错会累积 MediaPlayer 实例、最终「创建失败」无声。
+                    runCatching { mp.reset() }
+                    runCatching { mp.release() }
+                    if (player === mp) player = null
                 }
                 true
             }
             mp.prepareAsync()
         }.onFailure {
-            _state.value = _state.value.copy(playing = false,
+            // setDataSource/prepareAsync 同步阶段就失败时，MediaPlayer 已建但永远不会回调，
+            // 必须显式释放并置 null，否则反复点播放会泄漏底层资源、最终「创建失败」无声。
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+            if (player === mp) player = null
+            _state.value = _state.value.copy(playing = false, prepared = false,
                 message = "播放失败 ${it.javaClass.simpleName}")
         }
     }

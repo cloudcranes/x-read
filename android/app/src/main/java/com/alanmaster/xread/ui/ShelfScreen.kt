@@ -62,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -283,7 +284,7 @@ fun ShelfScreen(
 
                     if (dramaTab) {
                         /* -------------------- 短剧 订阅 + 收藏 + 追剧记录 -------------------- */
-                        item {
+                        item(key = "drama-sub-title") {
                             val updateCount = subscriptionGroups.count { it.newEpisodeCount > 0 }
                             ShelfSectionTitle(
                                 "我的订阅",
@@ -295,7 +296,7 @@ fun ShelfScreen(
                             )
                         }
                         if (subscriptionGroups.isEmpty()) {
-                            item {
+                            item(key = "drama-sub-empty") {
                                 ShelfEmpty(
                                     onDiscover = onDiscoverDrama ?: onDiscover,
                                     title = "还没有订阅短剧",
@@ -320,9 +321,9 @@ fun ShelfScreen(
                                 )
                             }
                         }
-                        item { ShelfSectionTitle("我的收藏", if (dramaFavorites.isEmpty()) "还没有收藏" else "${dramaFavorites.size} 部") }
+                        item(key = "drama-fav-title") { ShelfSectionTitle("我的收藏", if (dramaFavorites.isEmpty()) "还没有收藏" else "${dramaFavorites.size} 部") }
                         if (dramaFavorites.isEmpty()) {
-                            item {
+                            item(key = "drama-fav-empty") {
                                 ShelfEmpty(
                                     onDiscover = onDiscoverDrama ?: onDiscover,
                                     title = "还没有收藏短剧",
@@ -339,9 +340,9 @@ fun ShelfScreen(
                                 )
                             }
                         }
-                        item { ShelfSectionTitle("追剧记录", if (recentDramas.isEmpty()) "还没有记录" else "${recentDramas.size} 部") }
+                        item(key = "drama-recent-title") { ShelfSectionTitle("追剧记录", if (recentDramas.isEmpty()) "还没有记录" else "${recentDramas.size} 部") }
                         if (recentDramas.isEmpty()) {
-                            item {
+                            item(key = "drama-recent-empty") {
                                 ShelfEmpty(
                                     onDiscover = onDiscoverDrama ?: onDiscover,
                                     title = "还没有追剧记录",
@@ -393,11 +394,11 @@ fun ShelfScreen(
                         }
 
                         when {
-                            shelf.isEmpty() && loading -> item { Loading() }
+                            shelf.isEmpty() && loading -> item(key = "shelf-loading") { Loading() }
                             shelf.isEmpty() -> {
                                 // 书架默认停在「在读」，架上有书但一本都不符合筛选时，
                                 // 说「书架还是空的」会让人以为书没了。这里一键清掉三层筛选。
-                                item {
+                                item(key = "shelf-empty") {
                                     if (filtered) {
                                         ShelfEmpty(
                                             onDiscover = {
@@ -557,8 +558,23 @@ private fun ShelfPageHead(
     onSearch: () -> Unit,
 ) {
     val tokens = LocalTokens.current
-    val today = remember {
-        SimpleDateFormat("M 月 d 日 · EEEE", Locale.CHINA).format(Date())
+    // today 用 produceState 按天刷新：常驻跨零点后标题日期不再停在昨天（原 remember 无 key）。
+    // 初值直接算一次，避免首帧标题日期显示为空串后再被填充造成一帧空白闪烁。
+    val todayState = produceState(initialValue = SimpleDateFormat("M 月 d 日 · EEEE", Locale.CHINA).format(Date())) {
+        while (true) {
+            value = SimpleDateFormat("M 月 d 日 · EEEE", Locale.CHINA).format(Date())
+            val now = System.currentTimeMillis()
+            val cal = java.util.Calendar.getInstance()
+            cal.timeInMillis = now
+            val next = (cal.clone() as java.util.Calendar).apply {
+                add(java.util.Calendar.DAY_OF_MONTH, 1)
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            kotlinx.coroutines.delay((next.timeInMillis - now).coerceAtLeast(1000L))
+        }
     }
     var sortOpen by remember { mutableStateOf(false) }
     var groupOpen by remember { mutableStateOf(false) }
@@ -571,7 +587,7 @@ private fun ShelfPageHead(
             .padding(top = Space.xl, bottom = Space.md),
     ) {
         Text(
-            text = today,
+            text = todayState.value,
             fontSize = 10.sp,
             lineHeight = 14.sp,
             letterSpacing = 2.sp,

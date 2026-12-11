@@ -1734,21 +1734,30 @@ fn box_children_start(typ: &[u8; 4], off: usize, header: usize) -> Option<usize>
 
 fn collect_track_boxes(data: &[u8], start: usize, end: usize) -> HashMap<[u8; 4], Vec<Mp4Box>> {
     let mut found: HashMap<[u8; 4], Vec<Mp4Box>> = HashMap::new();
-    walk_boxes(data, start, end, &mut found);
+    walk_boxes(data, start, end, &mut found, 0);
     found
 }
+
+/// P1-9: bound box-tree recursion so a crafted deeply-nested MP4 cannot blow
+/// the stack. Real tracks nest only a handful of levels.
+const MAX_BOX_DEPTH: usize = 32;
 
 fn walk_boxes(
     data: &[u8],
     child_start: usize,
     child_end: usize,
     found: &mut HashMap<[u8; 4], Vec<Mp4Box>>,
+    depth: usize,
 ) {
     for b in iter_boxes(data, child_start, child_end) {
         found.entry(b.typ).or_default().push(b);
+        if depth >= MAX_BOX_DEPTH {
+            // Depth cap reached: collect this level's boxes but do not recurse.
+            continue;
+        }
         if let Some(nested_start) = box_children_start(&b.typ, b.off, b.header) {
             if nested_start < b.off + b.size {
-                walk_boxes(data, nested_start, b.off + b.size, found);
+                walk_boxes(data, nested_start, b.off + b.size, found, depth + 1);
             }
         }
     }
@@ -1824,14 +1833,21 @@ pub(crate) fn decrypt_cenc_mp4(data: &mut [u8], content_key: &[u8]) -> Result<()
             if !entry.subsamples.is_empty() {
                 let mut pos = sample.off;
                 for sub in &entry.subsamples {
-                    pos += sub.clear;
+                    // 纵深防御：与 ctr_crypt_ranges/sample_offsets 的 checked_add 风格一致，
+                    // 子样本累加也用 checked_add，pos 回绕直接 Err，绝不对错误偏移做 XOR。
+                    // current 仅 arm64（usize=64bit）不可达，但未来启用 32 位 ABI 即成为真溢出。
+                    pos = pos
+                        .checked_add(sub.clear)
+                        .ok_or_else(|| "subsample clear 偏移累加溢出".to_string())?;
                     if sub.encrypted > 0 {
                         ranges.push(ByteRange {
                             off: pos,
                             size: sub.encrypted,
                         });
                     }
-                    pos += sub.encrypted;
+                    pos = pos
+                        .checked_add(sub.encrypted)
+                        .ok_or_else(|| "subsample encrypted 偏移累加溢出".to_string())?;
                 }
             } else {
                 ranges.push(ByteRange {
@@ -1997,8 +2013,14 @@ fn sample_offsets(
                 return offsets;
             }
             let size = sample_sizes[sample_index];
+            // P1-10: stop on offset overflow instead of wrapping. Any samples
+            // already collected are returned; the overflowing tail is dropped.
+            let next_off = match off.checked_add(size) {
+                Some(v) => v,
+                None => return offsets,
+            };
             offsets.push(SampleRange { off, size });
-            off += size;
+            off = next_off;
             sample_index += 1;
         }
     }
@@ -2119,7 +2141,17 @@ fn ctr_crypt_ranges(
     let mut keystream = [0u8; 16];
     let mut keystream_pos = 16usize;
     for r in ranges {
-        if r.size == 0 || r.off + r.size > data.len() {
+        if r.size == 0 {
+            continue;
+        }
+        // P1-10: guard against `off + size` overflow before indexing; a crafted
+        // MP4 (huge chunk/sample offsets) must not wrap into a small in-bounds
+        // sum. Overflow is a hard error, not a silent skip.
+        let end = r
+            .off
+            .checked_add(r.size)
+            .ok_or_else(|| "CENC byte range offset overflow".to_string())?;
+        if end > data.len() {
             continue;
         }
         for i in 0..r.size {
@@ -2562,6 +2594,52 @@ mod cenc_sample_fixture {
         // Sane fixed-size box still parses.
         let (data, b) = stsz_box(100, 3, 320);
         assert_eq!(parse_stsz(&data, b), vec![100, 100, 100]);
+    }
+
+    /// P1-10 回归：`ctr_crypt_ranges` 对 `off + size` 溢出必须返回 Err，绝不对
+    /// 回绕后“看起来在界内”的错误偏移做 XOR。
+    #[test]
+    fn ctr_crypt_ranges_overflow_returns_error() {
+        let mut data = vec![0u8; 64];
+        let key = [0u8; 16];
+        let iv = [0u8; 16];
+        // off + size 越过 usize::MAX → checked_add 溢出 → Err。
+        let ranges = vec![ByteRange {
+            off: usize::MAX - 4,
+            size: 16,
+        }];
+        assert!(
+            ctr_crypt_ranges(&mut data, &key, &iv, &ranges).is_err(),
+            "byte range that overflows usize must be a hard error, not a silent skip"
+        );
+        // 正常的界内 range 仍然成功。
+        let ok = vec![ByteRange { off: 0, size: 16 }];
+        assert!(ctr_crypt_ranges(&mut data, &key, &iv, &ok).is_ok());
+    }
+
+    /// P1-9 回归：构造远超 MAX_BOX_DEPTH 的深嵌套盒子，`walk_boxes` 必须在
+    /// 深度封顶处停止递归而不爆栈/panic。
+    #[test]
+    fn deeply_nested_boxes_do_not_panic() {
+        // 造 n 层「moov 包 moov 包 moov…」的盒子链。
+        let n = MAX_BOX_DEPTH + 16;
+        let mut data: Vec<u8> = Vec::new();
+        // 从内到外包裹，每层 header 8 字节，size 覆盖内层。
+        let mut inner_len = 0usize;
+        for _ in 0..n {
+            let total = inner_len + 8;
+            let mut header = Vec::with_capacity(8);
+            header.extend_from_slice(&(total as u32).to_be_bytes());
+            header.extend_from_slice(b"moov");
+            header.extend_from_slice(&data);
+            data = header;
+            inner_len = total;
+        }
+        // 纯函数调用，深嵌套只应在 MAX_BOX_DEPTH 处截断，不 panic。
+        let mut found: std::collections::HashMap<[u8; 4], Vec<Mp4Box>> =
+            std::collections::HashMap::new();
+        walk_boxes(&data, 0, data.len(), &mut found, 0);
+        assert!(!found.is_empty());
     }
 
     /// P1-6: manga images (`img_*`) must count toward the same `src_dir`

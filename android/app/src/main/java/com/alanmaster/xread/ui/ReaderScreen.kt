@@ -1757,6 +1757,9 @@ private fun MangaPagedReader(
         return
     }
     val pagerState = rememberPagerState(pageCount = { images.size })
+    // 切章时把分页拉回第 1 页。MangaPagedReader 处于固定组合位置，chapter 变化不重建本 composable，
+    // rememberPagerState 的 currentPage 会停在旧章页码（新章页数够时错位、不够时被 coerce 到末页）。
+    LaunchedEffect(chapter.id) { pagerState.scrollToPage(0) }
     val context = LocalContext.current
 
     Box(

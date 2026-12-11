@@ -92,6 +92,8 @@ class AppUpdater(context: Context) {
                     repo.savePendingUpdate("", 0)
                 }
             }
+            // 顺带清掉没有被 pendingUpdate 引用的孤儿包（缓存目录不堆积）。
+            cleanupStalePackages()
         }
     }
 
@@ -147,7 +149,28 @@ class AppUpdater(context: Context) {
                     },
                 )
             }
-            if (!newer) repo.savePendingUpdate("", 0)
+            if (!newer) {
+                repo.savePendingUpdate("", 0)
+                // 已是最新版本时顺手清掉 cache/update 下残留的旧包与 .part，
+                // 避免多次检查/中断下载导致缓存目录堆积几十 MB 的过期 apk。
+                cleanupStalePackages()
+            }
+        }
+    }
+
+    /**
+     * 清理 cache/update 下除「当前待安装包」以外的所有 .apk/.part。
+     * 在 IO 线程调用（check 的协程、hydrate）。
+     */
+    private fun cleanupStalePackages() {
+        val keep = _state.value.file?.absolutePath
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                val name = f.name
+                if (!(name.endsWith(".apk", ignoreCase = true) || name.endsWith(".part", ignoreCase = true))) return@forEach
+                if (keep != null && f.absolutePath == keep) return@forEach
+                f.delete()
+            }
         }
     }
 
@@ -159,15 +182,42 @@ class AppUpdater(context: Context) {
             val target = File(dir, AppUpdate.fileName(release))
             val part = File(dir, "${target.name}.part")
             val mirror = _state.value.mirror
-            // 加速通道不通就退回直连，两个都失败才算失败。
+            // 加速通道不通或被反代污染就退回直连，全部失败才算失败。
             val urls = buildList {
                 add(AppUpdate.accelerate(release.apkUrl, mirror))
                 if (mirror.isNotBlank()) add(release.apkUrl)
             }.distinct()
+            // 清单签名校验：声明了算法却没有签名值，说明清单被篡改或构建异常，
+            // 此时 sha256 也来自同一份不可信清单，绝不能装——直接拒绝。
+            // alg=none（当前 CI 中转态）不拒绝，但要把「无清单签名、仅靠校验和」
+            // 明示出来，避免用户以为已验签的裸奔假象。
+            if (release.declaresButLacksSign) {
+                _state.update {
+                    it.copy(downloading = false, message = "清单声明了签名(${release.signAlg})但没有签名值，拒绝安装该包")
+                }
+                return@launch
+            }
+            // 清单必须带 sha256，否则一律拒绝——这是完整性校验的唯一锚点。
+            if (release.sha256.isBlank()) {
+                _state.update {
+                    it.copy(downloading = false, message = "清单没有提供 sha256 校验和，拒绝安装该包")
+                }
+                return@launch
+            }
             var used = urls.first()
             var failure: Throwable? = null
+            // 关键：sha 校验必须放在「每条链接下载完立刻做」，而不是只对最后残留的
+            // .part 做一次。否则加速通道返回被改写的字节（HTML 拦截页/注入/
+            // 未解码 gzip）时 fetchApk 会「成功」写盘、循环 break，随后 sha 不符
+            // 直接抛错——直连兜底永远走不到，用户「永远装不上」还被误报为坏包。
             for (url in urls) {
-                val attempt = runCatching { fetchApk(release, _state.value.token, part, url) }
+                val attempt = runCatching {
+                    fetchApk(release, _state.value.token, part, url)
+                    val actual = AppUpdate.sha256(part)
+                    if (!AppUpdate.matchesSha256(release.sha256, actual)) {
+                        throw IllegalStateException("校验和不一致，包可能下载损坏或被通道改写")
+                    }
+                }
                 if (attempt.isSuccess) {
                     used = url
                     failure = null
@@ -179,36 +229,39 @@ class AppUpdater(context: Context) {
             }
             runCatching {
                 failure?.let { throw it }
-                part.renameTo(target)
-                if (release.sha256.isNotBlank()) {
-                    val actual = AppUpdate.sha256(target)
-                    if (!AppUpdate.matchesSha256(release.sha256, actual)) {
-                        target.delete()
-                        throw IllegalStateException("校验和不一致，包可能下载损坏或被替换")
-                    }
+                // renameTo 返回值必须检查：失败即报错，绝不继续安装旧的 target。
+                if (!part.renameTo(target)) {
+                    throw IllegalStateException("安装包改名失败，无法落盘")
                 }
                 target
             }.onSuccess { file ->
                 repo.savePendingUpdate(file.absolutePath, release.versionCode)
                 val size = formatMb(file.length())
+                val base = if (used == urls.first()) {
+                    "已下载 $size，点安装完成更新"
+                } else {
+                    "加速通道没通或返回内容异常，已改用直连；已下载 $size，点安装完成更新"
+                }
+                // 无清单签名时明示，别让用户误以为已验签。
+                val unsignedNote = if (!release.hasVerifiableSign) "（清单未提供签名，仅校验和与 HTTPS 保证完整性）" else ""
                 _state.update {
                     it.copy(
                         downloading = false,
                         progress = 1f,
                         file = file,
-                        message = if (used == urls.first()) {
-                            "已下载 $size，点安装完成更新"
-                        } else {
-                            "加速通道没通，已改用直连；已下载 $size，点安装完成更新"
-                        },
+                        message = base + unsignedNote,
                     )
                 }
             }.onFailure { e ->
                 part.delete()
-                val hint = if (e is HttpFailure && _state.value.mirror.isNotBlank()) {
-                    "；加速通道取不到这个包，换个通道或选直连"
-                } else {
-                    ""
+                // 改名失败时清掉可能残留的 target，避免下一次被当成可装旧包。
+                target.delete()
+                val hint = when {
+                    e is IllegalStateException && e.message?.contains("校验和") == true && _state.value.mirror.isNotBlank() ->
+                        "；加速通道返回的包校验不符，请换直连重试"
+                    e is HttpFailure && _state.value.mirror.isNotBlank() ->
+                        "；加速通道取不到这个包，换个通道或选直连"
+                    else -> ""
                 }
                 _state.update {
                     it.copy(downloading = false, message = describe(e, _state.value.token.isNotBlank()) + hint)

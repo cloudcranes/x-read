@@ -190,6 +190,20 @@ fun MarksScreen(
     }
 
     editing?.let { entry ->
+        val latest = remember(entry) {
+            object {
+                var note: String = entry.mark.note
+                var tagText: String = entry.mark.tags.joinToString(" ") { "#$it" }
+            }
+        }
+        // 关闭前同步落一次，保证「完成 / 划掉」路径不受随组合销毁而取消的防抖协程影响，
+        // 最后 300ms 的输入不会丢（对应 MarksScreen.kt 上方 NoteSheet 注释「弹层被划掉时不该丢字」）。
+        val flushDraft = {
+            val tags = Mark.splitTags(latest.tagText)
+            if (latest.note != entry.mark.note || tags != entry.mark.tags) {
+                onSaveNote(entry, latest.note, tags)
+            }
+        }
         NoteSheet(
             entry = entry,
             bookTitle = bookTitles[entry.bookId] ?: entry.bookId,
@@ -197,8 +211,12 @@ fun MarksScreen(
                 marks.flatMap { it.mark.tags }.distinct().take(12)
             },
             onSave = { note, tags -> onSaveNote(entry, note, tags) },
-            onOpenText = { editing = null; onOpen(entry) },
-            onDismiss = { editing = null },
+            onDraftChange = { note, tags ->
+                latest.note = note
+                latest.tagText = tags.joinToString(" ") { "#$it" }
+            },
+            onOpenText = { flushDraft(); editing = null; onOpen(entry) },
+            onDismiss = { flushDraft(); editing = null },
         )
     }
 }
@@ -393,6 +411,7 @@ private fun NoteSheet(
     bookTitle: String,
     knownTags: List<String>,
     onSave: (String, List<String>) -> Unit,
+    onDraftChange: (String, List<String>) -> Unit,
     onOpenText: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -401,6 +420,11 @@ private fun NoteSheet(
         mutableStateOf(entry.mark.tags.joinToString(" ") { "#$it" })
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    // 把当前草稿同步给外层，供关闭路径同步落盘（见 MarksScreen 调用点的 flushDraft）。
+    LaunchedEffect(note, tagText) {
+        onDraftChange(note, Mark.splitTags(tagText))
+    }
 
     LaunchedEffect(note, tagText) {
         val tags = Mark.splitTags(tagText)
@@ -532,5 +556,8 @@ private fun MarkIconAction(
     }
 }
 
+// 每行一次调用的日期格式化：SimpleDateFormat 非线程安全，用 ThreadLocal 复用以避免每次新建。
+private val stampFormat = ThreadLocal.withInitial { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
+
 private fun stamp(at: Long): String =
-    if (at <= 0) "" else SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(at))
+    if (at <= 0) "" else stampFormat.get()!!.format(Date(at))

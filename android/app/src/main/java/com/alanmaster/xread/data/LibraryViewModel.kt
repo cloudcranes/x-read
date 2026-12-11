@@ -1873,7 +1873,12 @@ class LibraryViewModel(private val api: Api, val offline: OfflineRepo) : ViewMod
             val ticket = chapterTicket.get()
             runCatching { chapterContent(book, nextId, fallbackPrevId = last.id, fallbackNextId = null) }
                 .onSuccess { c ->
-                    if (ticket != chapterTicket.get()) return@onSuccess
+                    // 期间读者跳章了 这章不属于新流，只把加载态放下（否则 flowLoading 永不复位，
+                    // 之后 appendNextChapter 首行的 `if (s.flowLoading) return` 会一直短路）。
+                    if (ticket != chapterTicket.get()) {
+                        update { it.copy(flowLoading = false) }
+                        return@onSuccess
+                    }
                     update {
                         if (it.flow.any { existing -> existing.id == c.id }) {
                             it.copy(flowLoading = false)
@@ -1888,7 +1893,10 @@ class LibraryViewModel(private val api: Api, val offline: OfflineRepo) : ViewMod
                     if (at >= 0) afterChapter(book, at)
                 }
                 .onFailure { e ->
-                    if (ticket != chapterTicket.get()) return@onFailure
+                    if (ticket != chapterTicket.get()) {
+                        update { it.copy(flowLoading = false) }
+                        return@onFailure
+                    }
                     update { it.copy(flowLoading = false, flowError = e.message ?: "下一章加载失败") }
                 }
         }

@@ -32,16 +32,56 @@ fi
 
 CERT="$("$APKSIGNER" verify --print-certs "$APK")"
 echo "$CERT" | head -4
-case "$CERT" in
-  *"CN=Android Debug"*) echo 'REFUSING TO SHIP: APK is debug-signed' >&2; exit 1 ;;
-esac
+
+# 精确比对 release 证书 SHA-256 指纹。
+# 期望值来自环境变量 XREAD_CERT_SHA256。不把生产证书指纹硬编码进仓库，
+# 由 CI secret / 本地发版环境显式提供；未提供时降级为「拒绝 debug 签名 + 告警」，
+# 绝不静默放过 debug 包。提供后即按指纹精确校验，任何一条 signer 匹配即通过。
+DEFAULT_RELEASE_CERT_SHA256=""
+EXPECT_CERT_SHA256="${XREAD_CERT_SHA256:-$DEFAULT_RELEASE_CERT_SHA256}"
+# 归一：去掉 apksigner 常见的冒号分隔与空白，统一小写。
+norm_sha() { printf '%s' "$1" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]'; }
+EXPECT_NORM="$(norm_sha "$EXPECT_CERT_SHA256")"
+
+if [ -n "$EXPECT_NORM" ]; then
+  # apksigner 输出的证书 SHA-256 digest 行形如：
+  #   Signer #1 certificate SHA-256 digest: 325c2c72...
+  # 取每一条 digest 逐个与期望值精确比对；没有一条相等即拒绝。
+  MATCHED=0
+  while IFS= read -r DIGEST; do
+    if [ "$(norm_sha "$DIGEST")" = "$EXPECT_NORM" ]; then MATCHED=1; break; fi
+  done < <(printf '%s\n' "$CERT" | sed -n 's/.*certificate SHA-256 digest:[[:space:]]*//p')
+  if [ "$MATCHED" -ne 1 ]; then
+    echo "REFUSING TO SHIP: 证书 SHA-256 指纹不匹配（期望 $EXPECT_CERT_SHA256）" >&2
+    exit 1
+  fi
+  echo "cert sha256 ok: $EXPECT_CERT_SHA256"
+else
+  # 没给 release 指纹时：release 自检是发布闸门，绝不能「只拦 debug 其它放行」。
+  # 非 debug 但非生产证书（泄露旧 keystore / 他人自签 / 转发重签）的黑包会靠
+  # 这个降级口子蒙混过关。所以默认 fail-closed：直接拒绝发布。
+  # 仅当显式设 XREAD_ALLOW_UNVERIFIED_CERT=1（例如本地临时出包调试）才降级，
+  # 且仍必须拦 debug 签名。
+  if [ "${XREAD_ALLOW_UNVERIFIED_CERT:-0}" = "1" ]; then
+    echo 'WARN: XREAD_CERT_SHA256 未设置且已显式允许未校验证书（XREAD_ALLOW_UNVERIFIED_CERT=1）；仍拒绝 debug 签名' >&2
+    case "$CERT" in
+      *"CN=Android Debug"*) echo 'REFUSING TO SHIP: APK is debug-signed' >&2; exit 1 ;;
+    esac
+  else
+    echo 'REFUSING TO SHIP: XREAD_CERT_SHA256 未设置——release 包必须提供生产证书 SHA-256 指纹才能发布' >&2
+    echo '（本地临时出包可设 XREAD_ALLOW_UNVERIFIED_CERT=1 降级，但 CI/正式发布禁止）' >&2
+    exit 1
+  fi
+fi
 
 # ---------- 清单：不可 debuggable、不可 allowBackup ----------
 # merged manifest 路径随 AGP 版本变化：找不到即视为无法校验，直接失败。
 # 旧实现 `if [ -f ]` 没有 else，路径一变整段校验被静默跳过。
 MERGED="${MERGED_MANIFEST:-$ROOT_DIR/android/app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml}"
 if [ ! -f "$MERGED" ]; then
-  MERGED="$(find "$ROOT_DIR/android/app/build/intermediates/merged_manifests/release" -name AndroidManifest.xml -print -quit 2>/dev/null || true)"
+  # AGP 不同版本目录名不同（merged_manifests / merged_manifest 单复数并存），
+  # 用通配兼容两种命名，避免 AGP 升级换名后 fallback 落空被 fail-closed 误挡。
+  MERGED="$(find "$ROOT_DIR/android/app/build/intermediates" -path '*merged_manifest*' -path '*/release/*' -name AndroidManifest.xml -print -quit 2>/dev/null || true)"
 fi
 if [ -z "${MERGED:-}" ] || [ ! -f "$MERGED" ]; then
   echo 'REFUSING TO SHIP: merged release manifest not found, cannot verify debuggable/allowBackup' >&2

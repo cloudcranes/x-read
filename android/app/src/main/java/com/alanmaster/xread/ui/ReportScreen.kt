@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,10 +75,46 @@ fun ReportScreen(
     onShare: (ReportSummary, List<Pair<String, Long>>) -> Unit = { _, _ -> },
 ) {
     val days = remember(stats) { stats.optJSONObject("days") }
-    val today = remember { ReadingReview.currentPeriod() }
+    // today 用 produceState 按天刷新：应用常驻跨零点后，「本期 / 能否下翻」基于新日期，不再停在昨天。
+    val todayState = produceState(ReadingReview.currentPeriod()) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val cal = java.util.Calendar.getInstance()
+            cal.timeInMillis = now
+            val next = (cal.clone() as java.util.Calendar).apply {
+                add(java.util.Calendar.DAY_OF_MONTH, 1)
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            kotlinx.coroutines.delay((next.timeInMillis - now).coerceAtLeast(1000L))
+            value = ReadingReview.currentPeriod()
+        }
+    }
+    val today = todayState.value
     var yearly by remember { mutableStateOf(false) }
     var year by remember { mutableIntStateOf(today.year) }
     var month by remember { mutableIntStateOf(today.month ?: 1) }
+
+    // 跨零点/跨月/跨年后 today 变了，但 year/month 是 remember 初值只取一次，
+    // 会把「本期」钉在旧年月，而 canGoNext 已经用新 today 计算——两者自相矛盾
+    // （典型：年初 month 停在 12、年份不再前进）。修复：记录用户上一次选中的
+    // 期；当 today 进入新的一期时，若用户此前正停在「旧的当前期」（未手动翻页
+    // 到历史），就跟着 today 一起迁移到新的当前期；用户手动翻到历史期则不动。
+    val currentYear = today.year
+    val currentMonth = today.month ?: 1
+    // 上一次的当前期，用来判断「用户是否停留在当时的最新期」。
+    var lastCurrent by remember { mutableStateOf(currentYear to currentMonth) }
+    androidx.compose.runtime.LaunchedEffect(currentYear, currentMonth) {
+        // 用户此前正停在「旧的当前期」→ 跟随 today 迁移到新的当前期。
+        val wasOnOldCurrent = !yearly && year == lastCurrent.first && month == lastCurrent.second
+        if (wasOnOldCurrent && (year != currentYear || month != currentMonth)) {
+            year = currentYear
+            month = currentMonth
+        }
+        lastCurrent = currentYear to currentMonth
+    }
 
     val period = ReportPeriod(year, if (yearly) null else month)
     val summary = remember(days, period, goal) { ReadingReview.summarize(days, period, goal) }
@@ -126,11 +163,11 @@ fun ReportScreen(
             contentPadding = PaddingValues(bottom = Space.xxl),
             verticalArrangement = Arrangement.spacedBy(Space.md),
         ) {
-            item { PeriodSwitcher(period, yearly, canGoNext, onYearly = { yearly = it }, onShift = { step -> shift(year, month, yearly, step)?.let { (y, m) -> year = y; month = m } }) }
-            item { HeroCard(summary, previous) }
-            item { CalendarCard(monthGrid, yearBars, yearly, period) }
-            item { InsightsCard(summary, previous) }
-            item {
+            item(key = "period-switcher") { PeriodSwitcher(period, yearly, canGoNext, onYearly = { yearly = it }, onShift = { step -> shift(year, month, yearly, step)?.let { (y, m) -> year = y; month = m } }) }
+            item(key = "hero-card") { HeroCard(summary, previous) }
+            item(key = "calendar-card") { CalendarCard(monthGrid, yearBars, yearly, period) }
+            item(key = "insights-card") { InsightsCard(summary, previous) }
+            item(key = "share-button") {
                 SecondaryButton(
                     text = if (summary.totalSeconds > 0) "生成分享卡" else "这个月还没有可以分享的记录",
                     modifier = Modifier

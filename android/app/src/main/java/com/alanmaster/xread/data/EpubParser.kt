@@ -7,6 +7,8 @@ import org.xml.sax.ErrorHandler
 import org.xml.sax.InputSource
 import org.xml.sax.SAXParseException
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.StringReader
 import java.nio.charset.Charset
 import java.util.zip.ZipInputStream
@@ -48,6 +50,13 @@ object EpubParser {
     private const val CONTAINER_PATH = "META-INF/container.xml"
     private const val CORRUPTED = "EPUB 格式不正确或文件已损坏"
     private const val NO_BODY = "EPUB 里没有可读正文"
+
+    /** 单本 epub 解压后的总字节上限 256MB，防高压缩比 zip bomb 打满堆。 */
+    private const val MAX_TOTAL_UNCOMPRESSED = 256L * 1024L * 1024L
+    /** 单条目解压字节上限 128MB，防单个超大 XHTML/内嵌视频。 */
+    private const val MAX_ENTRY_UNCOMPRESSED = 128L * 1024L * 1024L
+    /** 条目数上限，防数万个空文件把内存/元数据撑爆。 */
+    private const val MAX_ENTRIES = 5000
 
     /** 块级标签 出现即视为段落边界。 */
     private val BLOCK_TAG = Regex(
@@ -122,17 +131,52 @@ object EpubParser {
      */
     private fun readZip(bytes: ByteArray): Map<String, ByteArray> {
         val entries = LinkedHashMap<String, ByteArray>()
+        var total = 0L
+        var count = 0
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                val buf = ByteArray(8192)
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     if (!entry.isDirectory) {
                         val name = entry.name.removePrefix("./")
-                        if (name.isNotEmpty()) entries[name] = zip.readBytes()
+                        if (name.isNotEmpty()) {
+                            // 条目数上限：数万个空文件也会把内存与后续 XML 解析撑爆。
+                            count++
+                            if (count > MAX_ENTRIES) {
+                                throw IOException("EPUB 条目数超过上限（$MAX_ENTRIES），已中止解析")
+                            }
+                            // 已知大小先预检，超限直接拒绝，不进内存。
+                            val declared = entry.size
+                            if (declared > MAX_ENTRY_UNCOMPRESSED) {
+                                throw IOException("EPUB 单条目体积异常（$declared 字节），已中止解析")
+                            }
+                            // 流式读取并累计，超总限立刻中断——不能整块 readBytes 后再判断。
+                            val out = ByteArrayOutputStream()
+                            while (true) {
+                                val n = zip.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > MAX_TOTAL_UNCOMPRESSED) {
+                                    throw IOException("EPUB 解压体积超过上限（${MAX_TOTAL_UNCOMPRESSED} 字节），已中止解析")
+                                }
+                                if (out.size().toLong() + n > MAX_ENTRY_UNCOMPRESSED) {
+                                    throw IOException("EPUB 单条目体积异常，已中止解析")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            entries[name] = out.toByteArray()
+                        }
                     }
                     zip.closeEntry()
                 }
             }
+        } catch (e: IOException) {
+            // 体积/条目超限是明确的拒绝原因，原样上抛，不要降级成「文件损坏」。
+            throw e
+        } catch (e: OutOfMemoryError) {
+            // OOM 不是 Exception，兜底转成可读拒绝，避免进程崩溃。
+            throw IllegalArgumentException("电子书体积异常，已中止解析")
         } catch (e: Exception) {
             throw IllegalArgumentException(CORRUPTED)
         }

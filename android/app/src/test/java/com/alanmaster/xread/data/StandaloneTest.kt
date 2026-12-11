@@ -110,11 +110,18 @@ class StandaloneTest {
         assertTrue(first.books().isEmpty())
     }
 
-    @Test fun corruptShelfFailsWithoutOverwritingUserData() {
+    @Test fun corruptShelfIsQuarantinedWithoutLosingUserData() {
+        // 新契约（P0-C）：损坏的 shelf.json 不再把调用方炸掉，而是先另存为
+        // shelf.json.corrupt-<ts> 备份，再按空书架继续；坏内容原样保留在备份里可回收。
         val directory = temp.newFolder("corrupt")
-        val file = java.io.File(directory,"shelf.json").apply { writeText("not json") }
-        assertTrue(runCatching { LocalLibrary(directory).put(Book(bookId="123",title="new")) }.isFailure)
-        assertEquals("not json", file.readText())
+        java.io.File(directory,"shelf.json").writeText("not json")
+        LocalLibrary(directory).put(Book(bookId="123",title="new"))
+        // 新书成功入架。
+        assertEquals("new", LocalLibrary(directory).books().single().title)
+        // 原始坏内容被保留在某份 .corrupt-* 备份里，一个字节没丢。
+        val backups = directory.listFiles()?.filter { it.name.startsWith("shelf.json.corrupt-") }.orEmpty()
+        assertTrue("损坏文件应被隔离备份", backups.isNotEmpty())
+        assertTrue("坏内容应原样保留", backups.any { it.readText() == "not json" })
     }
 }
 

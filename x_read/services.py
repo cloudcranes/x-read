@@ -4,6 +4,7 @@ import json
 import logging
 import secrets
 from datetime import datetime, timezone
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -37,6 +38,14 @@ class Reader:
         # Provider cursors are signed with a per-instance key. Do not reuse a
         # persisted first page (containing an old cursor) after process restart.
         self._search_session = secrets.token_hex(16)
+        # 章节存在性校验索引：{book_id: (directory_total, frozenset(chapter_ids))}。
+        # validate_chapter 每次写进度/书签都会调用，原先每次反序列化整本目录并
+        # O(n) 线性扫描。这里缓存已解析的章节 id 集合，写入时只做 O(1) 命中判断；
+        # 目录 total 变化（如章节增补后重新拉取）会自然使索引失效重建。
+        # OrderedDict + 上限淘汰：单进程内 book_id 无界增长会导致常驻内存持续膨胀，
+        # 用 LRU 上限封顶（命中即移到末尾，超限丢最旧）。
+        self._chapter_index: "OrderedDict[str, tuple[int, frozenset[str]]]" = OrderedDict()
+        self._chapter_index_cap = 512
 
     @staticmethod
     def check_source(source: str):
@@ -117,7 +126,21 @@ class Reader:
         directory, meta = await self.directory(book_id)
         if meta["stale"]:
             raise SourceError("UPSTREAM_UNAVAILABLE", "目录暂时不可刷新，请稍后保存进度", 503)
-        if not any(ch.chapter_id == chapter_id for ch in directory.chapters):
+        ids = frozenset(ch.chapter_id for ch in directory.chapters)
+        cached = self._chapter_index.get(book_id)
+        # 只比 total 不够：章节总数不变但集合变了（上游换章/删旧增新、
+        # total 因去重口径与实际章节数不一致等）时旧索引不会失效，导致
+        # 旧章被误接受、新章被误判 404。这里直接比对章节 id 集合本身。
+        if cached is None or cached[1] != ids:
+            cached = (directory.total, ids)
+            self._chapter_index[book_id] = cached
+            self._chapter_index.move_to_end(book_id)
+            # LRU 上限：超过容量淘汰最旧条目，避免进程内无界增长。
+            while len(self._chapter_index) > self._chapter_index_cap:
+                self._chapter_index.popitem(last=False)
+        else:
+            self._chapter_index.move_to_end(book_id)
+        if chapter_id not in ids:
             raise SourceError("CHAPTER_NOT_FOUND", "章节不属于指定书籍", 404)
 
     async def ranking_catalog(self, source: str = "fanqie"):
@@ -144,49 +167,71 @@ class Reader:
         self.check_source(source)
         provider = self._provider_for("get_hot_search")
         if not provider:
-            raise SourceError("UNSUPPORTED", "书源不支持热搜", 501)
+            raise SourceError("NOT_FOUND", "接口不存在", 404)
         identity = [provider.provider, None, "hot_search", []]
         key = "hot_search:" + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
-        hit = self.store.cache_get(key)
+        try:
+            hit = self.store.cache_get(key)
+        except Exception:
+            log.warning("cache read failed")
+            hit = None
         if hit:
             return [HotSearchItem.model_validate(x) for x in hit["value"]], {"cached": True, "stale": False}
         try:
             res = await provider.get_hot_search()
         except SourceError as error:
             if error.temporary:
-                hit = self.store.cache_get(key, allow_stale=True)
+                try:
+                    hit = self.store.cache_get(key, allow_stale=True)
+                except Exception:
+                    log.warning("stale cache read failed")
+                    hit = None
                 if hit:
                     return [HotSearchItem.model_validate(x) for x in hit["value"]], {"cached": True, "stale": True, "reason": error.code}
             raise
-        self.store.cache_put(key, [x.model_dump(mode="json") for x in res], 1800)
+        try:
+            self.store.cache_put(key, [x.model_dump(mode="json") for x in res], 1800)
+        except Exception:
+            log.warning("cache write failed")
         return res, {"cached": False, "stale": False}
 
     async def related_books(self, source: str, book_id: str):
         self.check_source(source)
         provider = self._provider_for("get_related_books")
         if not provider:
-            raise SourceError("UNSUPPORTED", "书源不支持相关推荐", 501)
+            raise SourceError("NOT_FOUND", "接口不存在", 404)
         identity = [provider.provider, None, "related_books", [book_id]]
         key = "related_books:" + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
-        hit = self.store.cache_get(key)
+        try:
+            hit = self.store.cache_get(key)
+        except Exception:
+            log.warning("cache read failed")
+            hit = None
         if hit:
             return [Book.model_validate(x) for x in hit["value"]], {"cached": True, "stale": False}
         try:
             res = await provider.get_related_books(book_id)
         except SourceError as error:
             if error.temporary:
-                hit = self.store.cache_get(key, allow_stale=True)
+                try:
+                    hit = self.store.cache_get(key, allow_stale=True)
+                except Exception:
+                    log.warning("stale cache read failed")
+                    hit = None
                 if hit:
                     return [Book.model_validate(x) for x in hit["value"]], {"cached": True, "stale": True, "reason": error.code}
             raise
-        self.store.cache_put(key, [x.model_dump(mode="json") for x in res], self.settings.metadata_ttl)
+        try:
+            self.store.cache_put(key, [x.model_dump(mode="json") for x in res], self.settings.metadata_ttl)
+        except Exception:
+            log.warning("cache write failed")
         return res, {"cached": False, "stale": False}
 
     async def book_reviews(self, source: str, book_id: str, offset: int = 0, count: int = 20):
         self.check_source(source)
         provider = self._provider_for("get_book_reviews")
         if not provider:
-            raise SourceError("UNSUPPORTED", "书源不支持书评", 501)
+            raise SourceError("NOT_FOUND", "接口不存在", 404)
         return await self._cached("book_reviews", [book_id, offset, count], BookReviewsResult, lambda s: provider.get_book_reviews(book_id, offset, count))
 
     async def chapter_reviews(self, source: str, book_id: str, chapter_id: str):
@@ -194,21 +239,21 @@ class Reader:
         await self.validate_chapter(book_id, chapter_id)
         provider = self._provider_for("get_chapter_reviews")
         if not provider:
-            raise SourceError("UNSUPPORTED", "书源不支持段评与章评", 501)
+            raise SourceError("NOT_FOUND", "接口不存在", 404)
         return await self._cached("chapter_reviews", [chapter_id], ChapterReviewsResult, lambda s: provider.get_chapter_reviews(chapter_id))
 
     async def author_profile(self, source: str, author_id: str):
         self.check_source(source)
         provider = self._provider_for("get_author")
         if not provider:
-            raise SourceError("UNSUPPORTED", "书源不支持作者主页", 501)
+            raise SourceError("NOT_FOUND", "接口不存在", 404)
         return await self._cached("author_profile", [author_id], AuthorProfile, lambda s: provider.get_author(author_id))
 
     async def author_books(self, source: str, author_id: str, offset: int = 0, count: int = 20):
         self.check_source(source)
         provider = self._provider_for("get_author_books")
         if not provider:
-            raise SourceError("UNSUPPORTED", "书源不支持作者作品集", 501)
+            raise SourceError("NOT_FOUND", "接口不存在", 404)
         return await self._cached("author_books", [author_id, offset, count], AuthorBooksResult, lambda s: provider.get_author_books(author_id, offset, count))
 
     async def prefetch_chapters(self, source: str, book_id: str, chapter_ids: list[str]) -> tuple[PrefetchResult, dict]:

@@ -130,15 +130,25 @@ fun TocScreen(
         }
     }
     val haptic = rememberHaptic()
-    val pulse by rememberInfiniteTransition(label = "toc-pulse").animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(durationMillis = 900, easing = LinearEasing),
-            RepeatMode.Reverse,
-        ),
-        label = "toc-pulse-alpha",
-    )
+    // 修复 P1-2：原来无条件常驻 rememberInfiniteTransition，downloading=false 时也每帧让整张目录
+    // 组合失效（正常阅读白耗电/掉帧）。现在只在「有章节下载中」时创建并读取动画，否则用固定静态值。
+    // pulse 仍向下传给子组件（不改签名）；downloading=false 时 pulse 为常量 1f，
+    // 不订阅任何动画帧，静止态整树不随帧重组。（并无 StaticPulse 组件，此前措辞有误。）
+    val pulse: Float = if (downloading) {
+        val transition = rememberInfiniteTransition(label = "toc-pulse")
+        val animated by transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                tween(durationMillis = 900, easing = LinearEasing),
+                RepeatMode.Reverse,
+            ),
+            label = "toc-pulse-alpha",
+        )
+        animated
+    } else {
+        1f
+    }
     var menuFor by remember { mutableStateOf<String?>(null) }
     val cachedCount = remember(cached, chapters) { chapters.count { OfflineRepo.chapterKey(it.id) in cached } }
     val listState = rememberLazyListState()

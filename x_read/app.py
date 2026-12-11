@@ -411,13 +411,13 @@ def create_app(settings: Settings | None = None, *, source=None, store=None) -> 
     def shelf(store=Depends(db)):
         return {"data": store.shelf_list(), "meta": {"cached": False, "stale": False}}
 
-    @app.put("/api/v1/bookshelf/{source}/{book_id}", dependencies=protected)
+    @app.put("/api/v1/bookshelf/{source}/{book_id}", dependencies=destructive)
     async def shelf_put(source: str, book_id: Identifier, r=Depends(reader), store=Depends(db)):
         r.check_source(source)
         value, meta = await r.book(book_id)
         return {"data": store.shelf_put(value), "meta": meta}
 
-    @app.delete("/api/v1/bookshelf/{source}/{book_id}", dependencies=protected)
+    @app.delete("/api/v1/bookshelf/{source}/{book_id}", dependencies=destructive)
     def shelf_delete(source: str, book_id: Identifier, r=Depends(reader), store=Depends(db)):
         r.check_source(source)
         return {"data": {"removed": store.shelf_delete(source, book_id)}, "meta": {"cached": False, "stale": False}}
@@ -427,7 +427,7 @@ def create_app(settings: Settings | None = None, *, source=None, store=None) -> 
         r.check_source(source)
         return {"data": store.progress_get(source, book_id), "meta": {"cached": False, "stale": False}}
 
-    @app.put("/api/v1/progress/{source}/{book_id}", dependencies=protected)
+    @app.put("/api/v1/progress/{source}/{book_id}", dependencies=destructive)
     async def progress_put(source: str, book_id: Identifier, body: ProgressInput, r=Depends(reader), store=Depends(db)):
         r.check_source(source)
         await r.validate_chapter(book_id, body.chapter_id)
@@ -441,13 +441,13 @@ def create_app(settings: Settings | None = None, *, source=None, store=None) -> 
         r.check_source(source)
         return local(store.bookmarks_list(source, book_id, offset, limit))
 
-    @app.put("/api/v1/books/{source}/{book_id}/bookmarks/{bookmark_id}", dependencies=protected)
+    @app.put("/api/v1/books/{source}/{book_id}/bookmarks/{bookmark_id}", dependencies=destructive)
     async def bookmark_put(source: str, book_id: Identifier, bookmark_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")], body: BookmarkInput, r=Depends(reader), store=Depends(db)):
         r.check_source(source)
         await r.validate_chapter(book_id, body.chapter_id)
         return local(store.bookmark_put(source, book_id, bookmark_id, body.chapter_id, body.offset, body.note, body.quote))
 
-    @app.delete("/api/v1/books/{source}/{book_id}/bookmarks/{bookmark_id}", dependencies=protected)
+    @app.delete("/api/v1/books/{source}/{book_id}/bookmarks/{bookmark_id}", dependencies=destructive)
     def bookmark_delete(source: str, book_id: Identifier, bookmark_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")], r=Depends(reader), store=Depends(db)):
         r.check_source(source)
         return local({"removed": store.bookmark_delete(source, book_id, bookmark_id)})

@@ -23,6 +23,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -276,12 +277,23 @@ fun SettingsSheet(
 private fun NotificationChannelRows() {
     val ctx = LocalContext.current
     val entries = remember { NotificationChannels.entries(ctx) }
+    // 面板可见期间每次回到此处都刷一次系统状态（例如用户去系统设置改了渠道再回来）。
+    val refreshTickState = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refreshTickState.intValue++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     androidx.compose.runtime.LaunchedEffect(entries) {
         withContext(Dispatchers.IO) { NotificationChannels.ensure(ctx.applicationContext) }
     }
     Column(Modifier.fillMaxWidth()) {
         entries.forEach { entry ->
-            var enabled by remember(entry.id) {
+            // refreshTickState 参与 key：生命周期回前台时重新从系统读取真实开关状态。
+            var enabled by remember(entry.id, refreshTickState.intValue) {
                 mutableStateOf(NotificationChannels.isEnabled(ctx, entry.id))
             }
             Row(

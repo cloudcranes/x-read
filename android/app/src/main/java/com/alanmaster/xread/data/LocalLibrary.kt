@@ -1,6 +1,7 @@
 package com.alanmaster.xread.data
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -13,7 +14,43 @@ private fun JSONArray?.toStringList(): List<String> {
 
 class LocalLibrary(private val directory: File) {
     private val file = File(directory, "shelf.json")
-    private fun load(): JSONObject = if (!file.exists()) JSONObject() else JSONObject(file.readText())
+
+    /**
+     * 读取并解析书架 JSON。
+     *
+     * - 文件不存在 → 空对象（首次使用）
+     * - 读取失败 / 内容损坏 → 先把坏文件另存为 `shelf.json.corrupt-<ts>`，再返回空对象。
+     *
+     * 绝不因一次解析失败就把调用方炸掉：坏文件保留在磁盘上可回收（照 OfflineRepo 的做法）。
+     */
+    private fun load(): JSONObject {
+        if (!file.isFile) return JSONObject()
+        val text = try {
+            file.readText()
+        } catch (e: Exception) {
+            quarantine()
+            return JSONObject()
+        }
+        // 空文件（被外部截断/清空为 0 字节）与坏 JSON 同等对待：一律 quarantine
+        // 备份后再按空书架继续，避免下一次 store() 以空覆盖、旧数据无备份可回收。
+        // 首次使用（文件不存在）走上面的 isFile 早退，不会误判。
+        if (text.isBlank()) {
+            quarantine()
+            return JSONObject()
+        }
+        return try {
+            JSONObject(text)
+        } catch (e: JSONException) {
+            quarantine()
+            JSONObject()
+        }
+    }
+
+    /** 把损坏的 shelf.json 重命名成 .corrupt-<ts> 备份，失败也不抛。 */
+    private fun quarantine() {
+        val aside = File(directory, "${file.name}.corrupt-${System.currentTimeMillis()}")
+        runCatching { file.renameTo(aside) }
+    }
     private fun store(data: JSONObject) {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("书架目录创建失败")
         val tmp = File(directory, "shelf.json.tmp")

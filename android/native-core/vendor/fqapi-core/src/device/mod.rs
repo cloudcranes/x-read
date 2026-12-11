@@ -293,22 +293,6 @@ impl DevicePool {
         }))
     }
 
-    /// Built-in fallback device fingerprint for cold start or offline degradation.
-    pub fn fallback_device() -> Device {
-        Device {
-            device_id: "7276663560427471412".to_string(),
-            install_id: "7276663560427471000".to_string(),
-            secret_key: "5345435245544B45595F313662797465".to_string(),
-            platform: "android".to_string(),
-            status: "active".to_string(),
-            created_time: "2026-01-01 00:00:00".to_string(),
-            last_used: "2026-01-01 00:00:00".to_string(),
-            use_count: 0,
-            cdid: "b4a3a69a-7c98-4b75-9b2f-2dbb8b73f84e".to_string(),
-            openudid: "34024f6df4e6fb64".to_string(),
-        }
-    }
-
     /// Least-recently-used device, refilling the pool when needed.
     pub async fn get(&self) -> Result<Device, String> {
         let refill_err = self.check_and_refill().await;
@@ -368,12 +352,12 @@ impl DevicePool {
                             );
                         }
                         Err(error) => {
-                            if !self.registrar.is_mock() {
-                                Self::fallback_device()
-                            } else {
-                                self.state.lock().await.devices.push(current);
-                                return Err(format!("re-register empty-key device: {error}"));
-                            }
+                            // No hardcoded fallback: a failed re-register leaves
+                            // no usable device. Restore the emptied-key device
+                            // and surface the error instead of handing out a
+                            // static fingerprint with baked-in credentials.
+                            self.state.lock().await.devices.push(current);
+                            return Err(format!("re-register empty-key device: {error}"));
                         }
                     };
                     self.state.lock().await.devices.push(new_dev.clone());
@@ -607,21 +591,12 @@ impl DevicePool {
             self.save().await?;
             return Ok(());
         }
-        if !self.registrar.is_mock() {
-            // ponytail: fallback static device fingerprint for cold start/offline fallback. Upgrade to multi-device pool cache when multi-account needed.
-            let fallback = Self::fallback_device();
-            log::warn!(
-                "device pool empty and register failed ({:?}); fallback to local device fingerprint {}",
-                last_err,
-                fallback.device_id
-            );
-            self.state.lock().await.devices.push(fallback);
-            let _ = self.save().await;
-            return Ok(());
-        }
+        // No hardcoded fallback device: when every registration attempt fails and
+        // the pool is still empty, surface the last error so the caller treats it
+        // as a hard failure rather than silently using baked-in credentials.
         match last_err {
             Some(e) => Err(e),
-            None => Ok(()),
+            None => Err("device pool empty and register produced no device".to_string()),
         }
     }
 

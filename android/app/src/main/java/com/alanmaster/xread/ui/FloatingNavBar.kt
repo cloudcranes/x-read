@@ -33,8 +33,9 @@ data class FloatingNavItem(val icon: ImageVector, val label: String)
  * 由调用方叠在内容之上，内容从它背后滚过去。这样底部不再是死板的通栏色块，
  * 页面背景能一直延伸到屏幕下缘。
  *
- * 选中项横向展开文字、未选中只留图标，四个入口在 360dp 宽的机型上也放得下；
- * 文字只是视觉冗余，图标始终带 contentDescription，读屏不依赖展开态。
+ * 每个入口都常显图标 + 文字（选中项文字加粗、配色区分），实际入口数由调用方
+ * mainNavItems 决定（当前 5 项：书架 / 发现 / 短剧 / Z-Library / 我的）。
+ * 文字只是视觉冗余，图标始终带 contentDescription，读屏不依赖文字。
  */
 @Composable
 fun FloatingNavBar(

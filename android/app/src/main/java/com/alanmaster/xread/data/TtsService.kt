@@ -53,6 +53,11 @@ class TtsService : Service() {
             }
         }
         observe()
+        // 兜底：startForegroundService 起服务后必须在 5s 内调用 startForeground，
+        // 否则 Android 抛 RemoteServiceException 崩溃。若 controller 为空或首帧
+        // speaking==false（observe 的 idle 分支不会调 startForeground），这里立刻
+        // 占位起前台（内部 foreground 已 true 则早退），随后 idle 分支会 stopSelf。
+        startForegroundSafely()
         return START_STICKY
     }
 
@@ -173,10 +178,17 @@ class TtsService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, TtsService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            // Android 12+ 应用在后台时 startForegroundService 会抛
+            // ForegroundServiceStartNotAllowedException；这里包 runCatching 降级，
+            // 起不来就静默放弃本次朗读，不要让崩溃冒到调用方。
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure {
+                android.util.Log.w("xread-tts", "启动 TTS 前台服务失败，已忽略: ${it.javaClass.simpleName}")
             }
         }
     }

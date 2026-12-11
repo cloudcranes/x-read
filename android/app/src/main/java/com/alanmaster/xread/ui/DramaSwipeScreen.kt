@@ -205,8 +205,10 @@ fun DramaSwipeScreen(
                 }
                 if (!handedOff && durationMs > 0L && positionMs >= durationMs - 800L) {
                     val series = feed.getOrNull(pagerState.currentPage)
-                    // drama 在上面 :195 的判空里已被收窄为非空，这里不必再写 ?.
-                    if (series != null && series.seriesId == drama.seriesId) {
+                    val currentSeriesId = drama?.seriesId
+                    // :201 的 `drama?.seriesId` 只是安全判等，不会把 drama 收窄为非空，
+                    // 这里必须显式取可空 seriesId 再做等值判断，避免 NPE。
+                    if (series != null && currentSeriesId != null && series.seriesId == currentSeriesId) {
                         handedOff = true
                         onOpenDetailNextEpisode(series)
                     }

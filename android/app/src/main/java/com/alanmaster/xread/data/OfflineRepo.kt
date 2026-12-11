@@ -124,6 +124,47 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
         write(f, obj.toString())
     }
 
+    /**
+     * 同 [mutate]，但把落盘结果与内存中算出的结果一起交回调用方。
+     *
+     * 背景：过去一批「写列表再返回新列表」的方法用 `var out` + `return out`，
+     * 把 [write] 的失败信号整个吞掉——磁盘没写成功，界面却按 `out` 显示成已保存，
+     * 进程一被杀数据就回到旧值（用户看到的是「明明收藏了/订阅了，重启全没了」）。
+     * 这里让「算出的列表」和「是否真的落盘」两件事都可见：磁盘失败时调用方拿到的
+     * 是磁盘上的旧列表，而不是一个已知没存住的新列表。
+     */
+    private fun <T> mutateWithResult(
+        f: File,
+        block: (JSONObject) -> Unit,
+        parse: (JSONObject) -> List<T>,
+    ): Pair<Boolean, List<T>> = synchronized(lockFor(f)) {
+        val before = loadObject(f)
+        val obj = before
+        block(obj)
+        val ok = write(f, obj.toString())
+        // 写失败（ok=false）时磁盘仍是旧内容，返回旧的解析结果，避免界面按「没存住的新值」显示。
+        ok to parse(if (ok) obj else before)
+    }
+
+    /**
+     * 同 [mutateWithResult]，但闭包返回 true 表示「确有改动」。返回 false 时
+     * 跳过落盘（避免无变化也 fsync 写放大），直接把当前内存解析结果交回。
+     */
+    private fun <T> mutateWithResultIfChanged(
+        f: File,
+        block: (JSONObject) -> Boolean,
+        parse: (JSONObject) -> List<T>,
+    ): Pair<Boolean, List<T>> = synchronized(lockFor(f)) {
+        val obj = loadObject(f)
+        val changed = block(obj)
+        if (!changed) {
+            true to parse(obj)
+        } else {
+            val ok = write(f, obj.toString())
+            ok to parse(obj)
+        }
+    }
+
 
     private fun bookDir(bookId: String) = File(books, safe(bookId))
 
@@ -1088,48 +1129,24 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
 
     /* ---------- 搜索历史 ---------- */
 
-    /** 最近搜索词，新的在前。坏文件按空处理，不影响搜索本身。 */
-    fun searchHistory(): List<String> = runCatching {
-        val arr = loadObject(searchFile).optJSONArray("items") ?: return emptyList()
-        (0 until arr.length()).mapNotNull { i ->
+    // 以下 parse* 供「读」与「mutate 内读改写」两处共用：从给定 JSONObject 解析，
+    // 不再各自 loadObject 一遍，保证 mutate 闭包里看到的就是锁内那一份快照。
+    private fun parseSearchItems(obj: JSONObject): List<String> {
+        val arr = obj.optJSONArray("items") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
             arr.optString(i).trim().takeIf { it.isNotEmpty() }
         }.distinct().take(MAX_HISTORY)
-    }.getOrDefault(emptyList())
+    }
 
-    /** 记一次搜索并返回新列表 同词只留一条且提到最前。 */
-    fun pushSearch(query: String): List<String> = runCatching {
-        val q = query.trim()
-        if (q.isEmpty()) return searchHistory()
-        val merged = (listOf(q) + searchHistory().filter { it != q }).take(MAX_HISTORY)
+    private fun writeSearchItems(obj: JSONObject, items: List<String>) {
         val arr = JSONArray()
-        merged.forEach { arr.put(it) }
-        write(searchFile, JSONObject().put("items", arr).toString())
-        merged
-    }.getOrDefault(emptyList())
+        items.forEach { arr.put(it) }
+        obj.put("items", arr)
+    }
 
-    /** 删掉一条搜索历史并返回新列表 只动这一条，其余顺序不变。 */
-    fun removeSearchHistory(query: String): List<String> = runCatching {
-        val merged = searchHistory().filter { it != query.trim() }
-        val arr = JSONArray()
-        merged.forEach { arr.put(it) }
-        if (!write(searchFile, JSONObject().put("items", arr).toString())) return searchHistory()
-        merged
-    }.getOrDefault(searchHistory())
-
-    fun clearSearchHistory(): Boolean =
-        write(searchFile, JSONObject().put("items", JSONArray()).toString())
-
-    /* ---------- 追剧记录 ---------- */
-
-    /**
-     * 最近看过的短剧，新的在前。
-     *
-     * 之前这份列表只存在 ViewModel 的内存里，杀进程后书架「短剧」页永远回到空态，
-     * 用户刚看过的剧找不回来。这里按搜索历史同样的方式落盘。
-     */
-    fun dramaRecent(): List<DramaSeries> = runCatching {
-        val arr = loadObject(dramaRecentFile).optJSONArray("items") ?: return emptyList()
-        buildList {
+    private fun parseDramaRecent(obj: JSONObject): List<DramaSeries> {
+        val arr = obj.optJSONArray("items") ?: return emptyList()
+        return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.str("series_id")
@@ -1147,15 +1164,11 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
                 )
             }
         }.distinctBy { it.seriesId }.take(MAX_DRAMA_RECENT)
-    }.getOrDefault(emptyList())
+    }
 
-    /** 记一部刚看过的短剧并返回新列表 同一部只留一条且提到最前。 */
-    fun pushDramaRecent(series: DramaSeries): List<DramaSeries> = runCatching {
-        if (series.seriesId.isEmpty()) return dramaRecent()
-        val merged = (listOf(series) + dramaRecent().filter { it.seriesId != series.seriesId })
-            .take(MAX_DRAMA_RECENT)
+    private fun dramaSeriesArray(items: List<DramaSeries>): JSONArray {
         val arr = JSONArray()
-        merged.forEach { s ->
+        items.forEach { s ->
             arr.put(
                 JSONObject()
                     .put("series_id", s.seriesId)
@@ -1167,19 +1180,12 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
                     .put("content_type", s.contentType),
             )
         }
-        write(dramaRecentFile, JSONObject().put("items", arr).toString())
-        merged
-    }.getOrDefault(emptyList())
+        return arr
+    }
 
-    /**
-     * 最近播放进度，按更新时间倒序。
-     *
-     * 不把整部 [DramaSeries] 写进来，避免详情页的大段剧集列表把 rail 文件撑大；
-     * 继续观看只需要封面、标题、集数与位置。
-     */
-    fun dramaProgress(): List<DramaProgress> = runCatching {
-        val arr = loadObject(dramaProgressFile).optJSONArray("items") ?: return emptyList()
-        buildList {
+    private fun parseDramaProgress(obj: JSONObject): List<DramaProgress> {
+        val arr = obj.optJSONArray("items") ?: return emptyList()
+        return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val seriesId = o.str("series_id")
@@ -1198,22 +1204,11 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
                 )
             }
         }.sortedByDescending { it.updatedAt }.take(MAX_DRAMA_PROGRESS)
-    }.getOrDefault(emptyList())
+    }
 
-    /**
-     * 写入一部剧的播放进度并返回最新列表。
-     *
-     * 同一部剧只保留一条；位置为 0 且没有时长的初始化写入也会保留，
-     * 这样用户点开就退出也能在「继续观看」里看到第一集。
-     */
-    fun saveDramaProgress(progress: DramaProgress): List<DramaProgress> = runCatching {
-        if (progress.seriesId.isEmpty()) return dramaProgress()
-        val now = if (progress.updatedAt > 0L) progress.updatedAt else System.currentTimeMillis()
-        val merged = (listOf(progress.copy(updatedAt = now)) +
-            dramaProgress().filter { it.seriesId != progress.seriesId })
-            .take(MAX_DRAMA_PROGRESS)
+    private fun dramaProgressArray(items: List<DramaProgress>): JSONArray {
         val arr = JSONArray()
-        merged.forEach { p ->
+        items.forEach { p ->
             arr.put(
                 JSONObject()
                     .put("series_id", p.seriesId)
@@ -1226,14 +1221,163 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
                     .put("updated_at", p.updatedAt),
             )
         }
-        write(dramaProgressFile, JSONObject().put("items", arr).toString())
-        merged
-    }.getOrDefault(emptyList())
+        return arr
+    }
 
-    fun clearDramaProgress(): List<DramaProgress> = runCatching {
-        write(dramaProgressFile, JSONObject().put("items", JSONArray()).toString())
-        emptyList<DramaProgress>()
-    }.getOrDefault(emptyList())
+    private fun parseDramaFavorites(obj: JSONObject): List<DramaSeries> {
+        val arr = obj.optJSONArray("items") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.str("series_id")
+                if (id.isEmpty()) continue
+                add(
+                    DramaSeries(
+                        seriesId = id,
+                        title = o.str("title"),
+                        coverUrl = o.str("cover_url"),
+                        intro = o.str("intro"),
+                        author = o.str("author"),
+                        episodeCount = o.long("episode_count").toInt(),
+                        contentType = o.long("content_type", 1L).toInt(),
+                    ),
+                )
+            }
+        }.distinctBy { it.seriesId }.take(MAX_DRAMA_FAVORITES)
+    }
+
+    private fun parseDramaSubscriptions(obj: JSONObject): List<DramaSubscription> {
+        val arr = obj.optJSONArray("items") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.str("series_id")
+                if (id.isEmpty()) continue
+                val series = DramaSeries(
+                    seriesId = id,
+                    title = o.str("title"),
+                    coverUrl = o.str("cover_url"),
+                    intro = o.str("intro"),
+                    author = o.str("author"),
+                    episodeCount = o.long("episode_count").toInt(),
+                    contentType = o.long("content_type", 1L).toInt(),
+                )
+                val storedLatest = o.long("latest_episode_count").toInt()
+                add(
+                    DramaSubscription(
+                        series = series,
+                        lastSeenEpisodeCount = o.long("last_seen_episode_count").toInt(),
+                        latestEpisodeCount = if (storedLatest > 0) storedLatest else series.episodeCount,
+                        notifiedEpisodeCount = o.long("notified_episode_count").toInt(),
+                    ),
+                )
+            }
+        }.distinctBy { it.series.seriesId }.take(MAX_DRAMA_SUBSCRIPTIONS)
+    }
+
+    private fun dramaSubscriptionArray(items: List<DramaSubscription>): JSONArray {
+        val arr = JSONArray()
+        items.forEach { sub ->
+            arr.put(
+                JSONObject()
+                    .put("series_id", sub.series.seriesId)
+                    .put("title", sub.series.title)
+                    .put("cover_url", sub.series.coverUrl)
+                    .put("intro", sub.series.intro)
+                    .put("author", sub.series.author)
+                    .put("episode_count", sub.series.episodeCount)
+                    .put("content_type", sub.series.contentType)
+                    .put("last_seen_episode_count", sub.lastSeenEpisodeCount)
+                    .put("latest_episode_count", sub.latestEpisodeCount)
+                    .put("notified_episode_count", sub.notifiedEpisodeCount),
+            )
+        }
+        return arr
+    }
+
+    /** 最近搜索词，新的在前。坏文件按空处理，不影响搜索本身。 */
+    fun searchHistory(): List<String> =
+        runCatching { parseSearchItems(loadObject(searchFile)) }.getOrDefault(emptyList())
+
+    /** 记一次搜索并返回新列表 同词只留一条且提到最前。 */
+    fun pushSearch(query: String): List<String> {
+        val q = query.trim()
+        if (q.isEmpty()) return searchHistory()
+        val (_, out) = mutateWithResult(searchFile, { obj ->
+            val merged = (listOf(q) + parseSearchItems(obj).filter { it != q }).take(MAX_HISTORY)
+            writeSearchItems(obj, merged)
+        }, ::parseSearchItems)
+        return out
+    }
+
+    /** 删掉一条搜索历史并返回新列表 只动这一条，其余顺序不变。 */
+    fun removeSearchHistory(query: String): List<String> {
+        val (_, out) = mutateWithResult(searchFile, { obj ->
+            val merged = parseSearchItems(obj).filter { it != query.trim() }
+            writeSearchItems(obj, merged)
+        }, ::parseSearchItems)
+        return out
+    }
+
+    fun clearSearchHistory(): Boolean =
+        mutate(searchFile) { obj -> writeSearchItems(obj, emptyList()) }
+
+    /* ---------- 追剧记录 ---------- */
+
+    /**
+     * 最近看过的短剧，新的在前。
+     *
+     * 之前这份列表只存在 ViewModel 的内存里，杀进程后书架「短剧」页永远回到空态，
+     * 用户刚看过的剧找不回来。这里按搜索历史同样的方式落盘。
+     */
+    fun dramaRecent(): List<DramaSeries> =
+        runCatching { parseDramaRecent(loadObject(dramaRecentFile)) }.getOrDefault(emptyList())
+
+    /** 记一部刚看过的短剧并返回新列表 同一部只留一条且提到最前。 */
+    fun pushDramaRecent(series: DramaSeries): List<DramaSeries> {
+        if (series.seriesId.isEmpty()) return dramaRecent()
+        val (_, out) = mutateWithResult(dramaRecentFile, { obj ->
+            val merged = (listOf(series) + parseDramaRecent(obj).filter { it.seriesId != series.seriesId })
+                .take(MAX_DRAMA_RECENT)
+            obj.put("items", dramaSeriesArray(merged))
+        }, ::parseDramaRecent)
+        return out
+    }
+
+    /**
+     * 最近播放进度，按更新时间倒序。
+     *
+     * 不把整部 [DramaSeries] 写进来，避免详情页的大段剧集列表把 rail 文件撑大；
+     * 继续观看只需要封面、标题、集数与位置。
+     */
+    fun dramaProgress(): List<DramaProgress> =
+        runCatching { parseDramaProgress(loadObject(dramaProgressFile)) }.getOrDefault(emptyList())
+
+    /**
+     * 写入一部剧的播放进度并返回最新列表。
+     *
+     * 同一部剧只保留一条；位置为 0 且没有时长的初始化写入也会保留，
+     * 这样用户点开就退出也能在「继续观看」里看到第一集。
+     */
+    fun saveDramaProgress(progress: DramaProgress): List<DramaProgress> {
+        if (progress.seriesId.isEmpty()) return dramaProgress()
+        val now = if (progress.updatedAt > 0L) progress.updatedAt else System.currentTimeMillis()
+        val (_, out) = mutateWithResult(dramaProgressFile, { obj ->
+            val merged = (listOf(progress.copy(updatedAt = now)) +
+                parseDramaProgress(obj).filter { it.seriesId != progress.seriesId })
+                .take(MAX_DRAMA_PROGRESS)
+            obj.put("items", dramaProgressArray(merged))
+        }, ::parseDramaProgress)
+        return out
+    }
+
+    fun clearDramaProgress(): List<DramaProgress> {
+        // 写失败时磁盘上旧进度还在，返回旧列表让界面不误显示成「已清空」。
+        val (_, out) = mutateWithResult(dramaProgressFile, { obj ->
+            obj.put("items", JSONArray())
+        }, ::parseDramaProgress)
+        return out
+    }
 
     /**
      * 短剧媒体墙缓存 上次成功拉到的 feed。
@@ -1298,52 +1442,22 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
      * 用户点了星标却找不到「收藏的短剧」在哪里——等于收藏是个黑洞。
      * 这里和追剧记录用同一套落盘方式，书架短剧页可以直接列出来。
      */
-    fun dramaFavorites(): List<DramaSeries> = runCatching {
-        val arr = loadObject(dramaFavFile).optJSONArray("items") ?: return emptyList()
-        buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.str("series_id")
-                if (id.isEmpty()) continue
-                add(
-                    DramaSeries(
-                        seriesId = id,
-                        title = o.str("title"),
-                        coverUrl = o.str("cover_url"),
-                        intro = o.str("intro"),
-                        author = o.str("author"),
-                        episodeCount = o.long("episode_count").toInt(),
-                        contentType = o.long("content_type", 1L).toInt(),
-                    ),
-                )
-            }
-        }.distinctBy { it.seriesId }.take(MAX_DRAMA_FAVORITES)
-    }.getOrDefault(emptyList())
+    fun dramaFavorites(): List<DramaSeries> =
+        runCatching { parseDramaFavorites(loadObject(dramaFavFile)) }.getOrDefault(emptyList())
 
     fun isDramaFavorite(seriesId: String): Boolean =
         seriesId.isNotEmpty() && dramaFavorites().any { it.seriesId == seriesId }
 
     /** 收藏/取消收藏，返回收藏后的完整列表（新的在前）。 */
-    fun setDramaFavorite(series: DramaSeries, favorite: Boolean): List<DramaSeries> = runCatching {
+    fun setDramaFavorite(series: DramaSeries, favorite: Boolean): List<DramaSeries> {
         if (series.seriesId.isEmpty()) return dramaFavorites()
-        val rest = dramaFavorites().filter { it.seriesId != series.seriesId }
-        val merged = if (favorite) (listOf(series) + rest).take(MAX_DRAMA_FAVORITES) else rest
-        val arr = JSONArray()
-        merged.forEach { s ->
-            arr.put(
-                JSONObject()
-                    .put("series_id", s.seriesId)
-                    .put("title", s.title)
-                    .put("cover_url", s.coverUrl)
-                    .put("intro", s.intro)
-                    .put("author", s.author)
-                    .put("episode_count", s.episodeCount)
-                    .put("content_type", s.contentType),
-            )
-        }
-        write(dramaFavFile, JSONObject().put("items", arr).toString())
-        merged
-    }.getOrDefault(emptyList())
+        val (_, out) = mutateWithResult(dramaFavFile, { obj ->
+            val rest = parseDramaFavorites(obj).filter { it.seriesId != series.seriesId }
+            val merged = if (favorite) (listOf(series) + rest).take(MAX_DRAMA_FAVORITES) else rest
+            obj.put("items", dramaSeriesArray(merged))
+        }, ::parseDramaFavorites)
+        return out
+    }
 
     /* ---------- 短剧订阅 ---------- */
 
@@ -1355,34 +1469,7 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
      * 打开详情时的集数；两者差值用于书架「我的订阅」里的更新角标。
      */
     fun dramaSubscriptions(): List<DramaSubscription> = runCatching {
-        val arr = loadObject(dramaSubFile).optJSONArray("items") ?: return emptyList()
-        buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.str("series_id")
-                if (id.isEmpty()) continue
-                val series = DramaSeries(
-                    seriesId = id,
-                    title = o.str("title"),
-                    coverUrl = o.str("cover_url"),
-                    intro = o.str("intro"),
-                    author = o.str("author"),
-                    episodeCount = o.long("episode_count").toInt(),
-                    contentType = o.long("content_type", 1L).toInt(),
-                )
-                val storedLatest = o.long("latest_episode_count").toInt()
-                add(
-                    DramaSubscription(
-                        series = series,
-                        lastSeenEpisodeCount = o.long("last_seen_episode_count").toInt(),
-                        // 读回落盘快照而不是跟 episode_count 取 max，否则刷新前后永远相等，
-                        // 「这周多了几集」就再也算不出来。老数据没有该字段时才退回集数。
-                        latestEpisodeCount = if (storedLatest > 0) storedLatest else series.episodeCount,
-                        notifiedEpisodeCount = o.long("notified_episode_count").toInt(),
-                    ),
-                )
-            }
-        }.distinctBy { it.series.seriesId }.take(MAX_DRAMA_SUBSCRIPTIONS)
+        parseDramaSubscriptions(loadObject(dramaSubFile))
     }.getOrDefault(emptyList())
 
     fun isDramaSubscribed(seriesId: String): Boolean =
@@ -1399,114 +1486,126 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
         series: DramaSeries,
         siblings: List<DramaSeries>,
         subscribed: Boolean,
-    ): List<DramaSubscription> = runCatching {
+    ): List<DramaSubscription> {
         if (series.seriesId.isEmpty()) return dramaSubscriptions()
-        val current = dramaSubscriptions()
-        val groupKey = DramaSeriesGrouping.groupKey(series)
-        val rest = current.filter { DramaSeriesGrouping.groupKey(it.series) != groupKey }
-        val merged = if (subscribed) {
-            val candidates = (siblings + series)
-                .filter { it.seriesId.isNotEmpty() }
-                .distinctBy { it.seriesId }
-            val entries = candidates.map { candidate ->
-                val existing = current.firstOrNull { it.series.seriesId == candidate.seriesId }
-                DramaSubscription(
-                    series = candidate,
-                    // 新订阅的每一季都以当前集数为起点，只有订阅之后新增的集才提示更新。
-                    lastSeenEpisodeCount = existing?.lastSeenEpisodeCount ?: candidate.episodeCount,
-                    latestEpisodeCount = existing?.latestEpisodeCount ?: candidate.episodeCount,
-                    // 订阅这一刻已有的集不算「新集」，水位跟起点一起抬到当前集数。
-                    notifiedEpisodeCount = existing?.notifiedEpisodeCount ?: candidate.episodeCount,
-                )
+        val (_, out) = mutateWithResult(dramaSubFile, { obj ->
+            val current = parseDramaSubscriptions(obj)
+            val groupKey = DramaSeriesGrouping.groupKey(series)
+            val rest = current.filter { DramaSeriesGrouping.groupKey(it.series) != groupKey }
+            val merged = if (subscribed) {
+                val candidates = (siblings + series)
+                    .filter { it.seriesId.isNotEmpty() }
+                    .distinctBy { it.seriesId }
+                val entries = candidates.map { candidate ->
+                    val existing = current.firstOrNull { it.series.seriesId == candidate.seriesId }
+                    DramaSubscription(
+                        series = candidate,
+                        // 新订阅的每一季都以当前集数为起点，只有订阅之后新增的集才提示更新。
+                        lastSeenEpisodeCount = existing?.lastSeenEpisodeCount ?: candidate.episodeCount,
+                        latestEpisodeCount = existing?.latestEpisodeCount ?: candidate.episodeCount,
+                        // 订阅这一刻已有的集不算「新集」，水位跟起点一起抬到当前集数。
+                        notifiedEpisodeCount = existing?.notifiedEpisodeCount ?: candidate.episodeCount,
+                    )
+                }
+                (entries + rest).distinctBy { it.series.seriesId }.take(MAX_DRAMA_SUBSCRIPTIONS)
+            } else {
+                rest
             }
-            (entries + rest).distinctBy { it.series.seriesId }.take(MAX_DRAMA_SUBSCRIPTIONS)
-        } else {
-            rest
-        }
-        writeDramaSubscriptions(merged)
-        merged
-    }.getOrDefault(emptyList())
+            obj.put("items", dramaSubscriptionArray(merged))
+        }, ::parseDramaSubscriptions)
+        return out
+    }
 
     /** 订阅/取消订阅，返回订阅后的完整列表（新的在前）。 */
-    fun setDramaSubscription(series: DramaSeries, subscribed: Boolean): List<DramaSubscription> = runCatching {
+    fun setDramaSubscription(series: DramaSeries, subscribed: Boolean): List<DramaSubscription> {
         if (series.seriesId.isEmpty()) return dramaSubscriptions()
-        val rest = dramaSubscriptions().filter { it.series.seriesId != series.seriesId }
-        val existing = dramaSubscriptions().firstOrNull { it.series.seriesId == series.seriesId }
-        val merged = if (subscribed) {
-            val entry = DramaSubscription(
-                series = series,
-                // 新订阅以当前集数作为起点 只有从这一刻之后新增的集才算「更新」。
-                lastSeenEpisodeCount = existing?.lastSeenEpisodeCount ?: series.episodeCount,
-                latestEpisodeCount = existing?.latestEpisodeCount ?: series.episodeCount,
-                notifiedEpisodeCount = existing?.notifiedEpisodeCount ?: series.episodeCount,
-            )
-            (listOf(entry) + rest).take(MAX_DRAMA_SUBSCRIPTIONS)
-        } else {
-            rest
-        }
-        writeDramaSubscriptions(merged)
-        merged
-    }.getOrDefault(emptyList())
+        val (_, out) = mutateWithResult(dramaSubFile, { obj ->
+            val current = parseDramaSubscriptions(obj)
+            val rest = current.filter { it.series.seriesId != series.seriesId }
+            val existing = current.firstOrNull { it.series.seriesId == series.seriesId }
+            val merged = if (subscribed) {
+                val entry = DramaSubscription(
+                    series = series,
+                    // 新订阅以当前集数作为起点 只有从这一刻之后新增的集才算「更新」。
+                    lastSeenEpisodeCount = existing?.lastSeenEpisodeCount ?: series.episodeCount,
+                    latestEpisodeCount = existing?.latestEpisodeCount ?: series.episodeCount,
+                    notifiedEpisodeCount = existing?.notifiedEpisodeCount ?: series.episodeCount,
+                )
+                (listOf(entry) + rest).take(MAX_DRAMA_SUBSCRIPTIONS)
+            } else {
+                rest
+            }
+            obj.put("items", dramaSubscriptionArray(merged))
+        }, ::parseDramaSubscriptions)
+        return out
+    }
 
     /** feed 刷新后同步订阅剧的集数，并把同系列新出现的季补进订阅组。 */
-    fun refreshDramaSubscriptionEpisodes(feed: List<DramaSeries>): List<DramaSubscription> = runCatching {
-        val byId = feed.associateBy { it.seriesId }
-        val current = dramaSubscriptions()
-        if (current.isEmpty()) return current
-        var changed = false
-        val merged = current.map { sub ->
-            val latest = byId[sub.series.seriesId] ?: return@map sub
-            // 只采信这一轮 feed 里真的带回来的集数，不再与旧值取 max —— 否则
-            // 「新集」在第一次刷新时就被抹平，永远追不到更新。
-            val count = maxOf(latest.episodeCount, sub.series.episodeCount)
-            if (count == sub.latestEpisodeCount && latest.title == sub.series.title &&
-                latest.coverUrl == sub.series.coverUrl
-            ) {
-                sub
-            } else {
-                changed = true
-                sub.copy(series = latest, latestEpisodeCount = count)
+    fun refreshDramaSubscriptionEpisodes(feed: List<DramaSeries>): List<DramaSubscription> {
+        // 用 mutateWithResultIfChanged：feed 无新集/无标题封面变化时直接跳过落盘，
+        // 避免每次 feed 加载都 fsync 重写整份订阅文件（写放大）。
+        val (_, out) = mutateWithResultIfChanged(dramaSubFile, { obj ->
+            val byId = feed.associateBy { it.seriesId }
+            val current = parseDramaSubscriptions(obj)
+            if (current.isEmpty()) return@mutateWithResultIfChanged false
+            var changed = false
+            val merged = current.map { sub ->
+                val latest = byId[sub.series.seriesId] ?: return@map sub
+                // 只采信这一轮 feed 里真的带回来的集数，不再与旧值取 max —— 否则
+                // 「新集」在第一次刷新时就被抹平，永远追不到更新。
+                val count = maxOf(latest.episodeCount, sub.series.episodeCount)
+                if (count == sub.latestEpisodeCount && latest.title == sub.series.title &&
+                    latest.coverUrl == sub.series.coverUrl
+                ) {
+                    sub
+                } else {
+                    changed = true
+                    sub.copy(series = latest, latestEpisodeCount = count)
+                }
             }
-        }
-        val groupKeys = current.mapTo(mutableSetOf()) { DramaSeriesGrouping.groupKey(it.series) }
-        val existingIds = current.mapTo(mutableSetOf()) { it.series.seriesId }
-        val additions = feed.filter { candidate ->
-            candidate.seriesId.isNotEmpty() &&
-                candidate.seriesId !in existingIds &&
-                DramaSeriesGrouping.groupKey(candidate) in groupKeys
-        }.map { candidate ->
-            DramaSubscription(
-                series = candidate,
-                lastSeenEpisodeCount = candidate.episodeCount,
-                latestEpisodeCount = candidate.episodeCount,
-                notifiedEpisodeCount = candidate.episodeCount,
-            )
-        }
-        if (additions.isNotEmpty()) changed = true
-        val result = (merged + additions).distinctBy { it.series.seriesId }.take(MAX_DRAMA_SUBSCRIPTIONS)
-        if (changed) writeDramaSubscriptions(result)
-        result
-    }.getOrDefault(emptyList())
+            val groupKeys = current.mapTo(mutableSetOf()) { DramaSeriesGrouping.groupKey(it.series) }
+            val existingIds = current.mapTo(mutableSetOf()) { it.series.seriesId }
+            val additions = feed.filter { candidate ->
+                candidate.seriesId.isNotEmpty() &&
+                    candidate.seriesId !in existingIds &&
+                    DramaSeriesGrouping.groupKey(candidate) in groupKeys
+            }.map { candidate ->
+                DramaSubscription(
+                    series = candidate,
+                    lastSeenEpisodeCount = candidate.episodeCount,
+                    latestEpisodeCount = candidate.episodeCount,
+                    notifiedEpisodeCount = candidate.episodeCount,
+                )
+            }
+            if (additions.isNotEmpty()) changed = true
+            val result = (merged + additions).distinctBy { it.series.seriesId }.take(MAX_DRAMA_SUBSCRIPTIONS)
+            if (changed) obj.put("items", dramaSubscriptionArray(result))
+            changed
+        }, ::parseDramaSubscriptions)
+        return out
+    }
 
     /** 用户打开详情页时记录已看到的最新集数，清掉更新提示。 */
-    fun markDramaSubscriptionSeen(series: DramaSeries): List<DramaSubscription> = runCatching {
+    fun markDramaSubscriptionSeen(series: DramaSeries): List<DramaSubscription> {
         if (series.seriesId.isEmpty()) return dramaSubscriptions()
-        val current = dramaSubscriptions()
-        val index = current.indexOfFirst { it.series.seriesId == series.seriesId }
-        if (index < 0) return current
-        val count = maxOf(series.episodeCount, current[index].latestEpisodeCount)
-        val updated = current.toMutableList().also {
-            it[index] = it[index].copy(
-                series = series,
-                lastSeenEpisodeCount = maxOf(it[index].lastSeenEpisodeCount, count),
-                latestEpisodeCount = count,
-                // 用户已经看到这里了，没必要再推一次同样的更新。
-                notifiedEpisodeCount = maxOf(it[index].notifiedEpisodeCount, count),
-            )
-        }
-        writeDramaSubscriptions(updated)
-        updated
-    }.getOrDefault(emptyList())
+        val (_, out) = mutateWithResult(dramaSubFile, { obj ->
+            val current = parseDramaSubscriptions(obj)
+            val index = current.indexOfFirst { it.series.seriesId == series.seriesId }
+            if (index < 0) return@mutateWithResult
+            val count = maxOf(series.episodeCount, current[index].latestEpisodeCount)
+            val updated = current.toMutableList().also {
+                it[index] = it[index].copy(
+                    series = series,
+                    lastSeenEpisodeCount = maxOf(it[index].lastSeenEpisodeCount, count),
+                    latestEpisodeCount = count,
+                    // 用户已经看到这里了，没必要再推一次同样的更新。
+                    notifiedEpisodeCount = maxOf(it[index].notifiedEpisodeCount, count),
+                )
+            }
+            obj.put("items", dramaSubscriptionArray(updated))
+        }, ::parseDramaSubscriptions)
+        return out
+    }
 
     /**
      * 这一轮刷新里真正还没提醒过的新集。
@@ -1522,36 +1621,18 @@ class OfflineRepo internal constructor(private val root: File, val exportDir: Fi
         }
 
     /** 发过通知后把水位抬到当前最新集数，返回更新后的订阅列表。 */
-    fun markDramaUpdatesNotified(seriesIds: Collection<String>): List<DramaSubscription> = runCatching {
+    fun markDramaUpdatesNotified(seriesIds: Collection<String>): List<DramaSubscription> {
         if (seriesIds.isEmpty()) return dramaSubscriptions()
         val ids = seriesIds.toSet()
-        val current = dramaSubscriptions()
-        val updated = current.map { sub ->
-            if (sub.series.seriesId !in ids) sub
-            else sub.copy(notifiedEpisodeCount = maxOf(sub.notifiedEpisodeCount, sub.latestEpisodeCount))
-        }
-        writeDramaSubscriptions(updated)
-        updated
-    }.getOrDefault(emptyList())
-
-    private fun writeDramaSubscriptions(items: List<DramaSubscription>) {
-        val arr = JSONArray()
-        items.forEach { sub ->
-            arr.put(
-                JSONObject()
-                    .put("series_id", sub.series.seriesId)
-                    .put("title", sub.series.title)
-                    .put("cover_url", sub.series.coverUrl)
-                    .put("intro", sub.series.intro)
-                    .put("author", sub.series.author)
-                    .put("episode_count", sub.series.episodeCount)
-                    .put("content_type", sub.series.contentType)
-                    .put("last_seen_episode_count", sub.lastSeenEpisodeCount)
-                    .put("latest_episode_count", sub.latestEpisodeCount)
-                    .put("notified_episode_count", sub.notifiedEpisodeCount),
-            )
-        }
-        write(dramaSubFile, JSONObject().put("items", arr).toString())
+        val (_, out) = mutateWithResult(dramaSubFile, { obj ->
+            val current = parseDramaSubscriptions(obj)
+            val updated = current.map { sub ->
+                if (sub.series.seriesId !in ids) sub
+                else sub.copy(notifiedEpisodeCount = maxOf(sub.notifiedEpisodeCount, sub.latestEpisodeCount))
+            }
+            obj.put("items", dramaSubscriptionArray(updated))
+        }, ::parseDramaSubscriptions)
+        return out
     }
 
     /* ---------- 备份 ---------- */

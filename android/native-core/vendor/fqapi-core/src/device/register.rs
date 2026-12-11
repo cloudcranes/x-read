@@ -199,8 +199,8 @@ impl Registrar {
         }
     }
 
-    /// Full registration: device_register -> app_alert_check -> privilege
-    /// activation -> registerkey.
+    /// Full registration: device_register -> app_alert_check -> registerkey.
+    /// （原流程中的 privilege activation / activate_premium 步骤已删除。）
     pub async fn register(&self) -> Result<Device, String> {
         let di = new_dev_info();
 
@@ -211,9 +211,6 @@ impl Registrar {
 
         let _ = self.app_alert_check(&di, &device_id, &install_id).await;
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        let _ = self
-            .activate_premium(&device_id, &install_id, &di.device_type)
-            .await;
 
         let secret_key = match self.register_key(&device_id, &install_id).await {
             Ok(k) => k,
@@ -420,6 +417,10 @@ impl Registrar {
         Ok(())
     }
 
+    // Removed from the registration flow per NOTICE: privilege activation via
+    // this endpoint is not part of the standalone registration path. Kept as an
+    // unused helper rather than deleted so the request shape stays documented.
+    #[allow(dead_code)]
     async fn activate_premium(
         &self,
         device_id: &str,

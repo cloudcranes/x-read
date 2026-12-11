@@ -343,26 +343,39 @@ class Store:
     def cache_get(self, key: str, allow_stale: bool = False) -> dict | None:
         """Return a miss on cache errors; expired entries remain available as stale.
 
-        Expired entries are reclaimed on writes, so stale fallback is best effort.
+        Reads use a plain lock-guarded SELECT (no BEGIN IMMEDIATE), so cache hits
+        do not take the write lock or serialize with ``cache_put``.  ``last_used``
+        is refreshed by a separate short write and is strictly best effort: a
+        failure there (lock contention, read-only store) must never invalidate a
+        successful read.  Expired entries are reclaimed on writes, so stale
+        fallback stays best effort.
         """
         try:
-            with self._transaction() as db:
-                row = db.execute("SELECT value_json, expires FROM cache WHERE key=?", (key,)).fetchone()
-                if row is None:
-                    return None
-                stale = row["expires"] <= time.time()
-                if stale and not allow_stale:
-                    return None
-                value = json.loads(row["value_json"])
-                # 列表型缓存（热搜、相关推荐）同样是合法载荷：
-                # 旧实现只认 dict，会把列表条目当场删掉，导致这两类缓存永远不命中。
-                if not isinstance(value, (dict, list)):
-                    db.execute("DELETE FROM cache WHERE key=?", (key,))
-                    return None
-                db.execute("UPDATE cache SET last_used=? WHERE key=?", (time.time(), key))
-                return {"value": value, "stale": stale}
+            with self._lock:
+                self._ensure_open()
+                row = self._conn.execute("SELECT value_json, expires FROM cache WHERE key=?", (key,)).fetchone()
         except (sqlite3.Error, ValueError, TypeError, OverflowError, RuntimeError, RecursionError):
             return None
+        if row is None:
+            return None
+        stale = row["expires"] <= time.time()
+        if stale and not allow_stale:
+            return None
+        try:
+            value = json.loads(row["value_json"])
+        except (ValueError, TypeError, RecursionError):
+            return None
+        # 列表型缓存（热搜、相关推荐）同样是合法载荷：
+        # 旧实现只认 dict，会把列表条目当场删掉，导致这两类缓存永远不命中。
+        if not isinstance(value, (dict, list)):
+            return None
+        # ``last_used`` 刷新独立成一次最短 UPDATE，失败不影响本次读命中。
+        try:
+            with self._transaction() as db:
+                db.execute("UPDATE cache SET last_used=? WHERE key=?", (time.time(), key))
+        except (sqlite3.Error, ValueError, TypeError, OverflowError, RuntimeError, RecursionError):
+            pass
+        return {"value": value, "stale": stale}
 
     def cache_put(self, key: str, value: dict | list, ttl: int) -> None:
         """Best-effort bounded cache; invalid/unserializable/oversized values skip.

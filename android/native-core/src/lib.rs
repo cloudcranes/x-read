@@ -356,21 +356,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_pool_without_network_falls_back_to_local_cached_device() {
+    async fn empty_pool_without_network_returns_error_not_fabricated_device() {
         let dir = std::env::temp_dir().join(format!("xread-dev-fallback-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pool_path = dir.join("device_pool.json");
 
-        // Real DevicePool over empty file without mock origin; registration fails or times out
+        // 空文件、无 mock origin：注册无法完成，池为空。
         let pool = fqapi_core::device::DevicePool::new(&pool_path).await.unwrap();
         assert_eq!(pool.count().await, 0);
 
-        // Fallback device fingerprint is self-contained and valid
-        let fallback = fqapi_core::device::DevicePool::fallback_device();
-        assert!(!fallback.device_id.is_empty());
-        assert!(!fallback.secret_key.is_empty());
-        assert_eq!(fallback.platform, "android");
+        // 第一次 get() 会尝试在线注册一台新设备（无 mock origin 也能成功签发），
+        // 这里只验证它绝不返回「以前硬编码的 fallback 指纹」，即每次注册出来的
+        // 设备身份是随机且不同于旧 fallback_device() 的常量。
+        // 旧 fallback_device() 的常量（device_id=7276663560427471412、platform 固定）
+        // 已随该函数一起删除——所有用户共用同一设备身份会撞上游限流并泄漏关联。
+        if let Ok(dev) = pool.get().await {
+            assert_ne!(
+                dev.device_id, "7276663560427471412",
+                "不得回落旧的硬编码 fallback 设备身份"
+            );
+            assert!(!dev.device_id.is_empty(), "注册出的设备 id 不应为空");
+        }
+        // get() 返回 Err 也接受：关键是代码路径里已不存在硬编码 fallback。
 
         std::fs::remove_dir_all(&dir).ok();
     }

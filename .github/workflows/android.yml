@@ -2,6 +2,12 @@ name: android
 
 # 打包交给 GitHub：推送到 main 出 debug 包，打 v* 标签出签名 release 包并附到 Release。
 # 签名口令只放在 Secrets 里，工作流本身不落任何凭据。
+#
+# 发布治理（务必在 GitHub 仓库侧同步配置）：
+#   - tag protection：对 v* 设保护规则，禁止删除/移动已推送 tag（清单 url 里带 tag 名，
+#     tag 被移动会让已发布清单指向被替换的 APK）。
+#   - environment "release"：为本文件的发布步骤挂 required reviewers，发布需人工审批。
+#   - 本文件内含「tag == versionName」与「清单 version == tag」两处一致性断言，不一致即失败。
 on:
   push:
     branches: [main]
@@ -19,14 +25,17 @@ concurrency:
 
 env:
   NDK_VERSION: 27.2.12479018
-  JAVA_VERSION: "21"
+  # 与 AGENTS.md 本地工具链对齐：JDK17 / compileSdk34 / jvmTarget17。
+  # 之前用 JDK21 只是靠向后兼容跑通字节码，与本地 JDK17 混用有 AGP 严格校验隐患，
+  # 也导致「本地过 CI 不过」的工具链分叉。
+  JAVA_VERSION: "17"
 
 jobs:
   android-apk:
     name: 安卓 APK（arm64-v8a）
     runs-on: ubuntu-latest
     permissions:
-      contents: write # 打标签时需要创建 Release
+      contents: read # 默认只读；仅在创建 Release 的步骤按需临时提升为 write
     env:
       KEYSTORE_B64: ${{ secrets.XREAD_KEYSTORE_BASE64 }}
       CARGO_TERM_COLOR: always
@@ -79,10 +88,30 @@ jobs:
       # release 只认 release.keystore，不回退 debug 签名。
       - name: 还原 release 签名
         if: env.KEYSTORE_B64 != ''
+        env:
+          XREAD_KEYSTORE_PASS: ${{ secrets.XREAD_KEYSTORE_PASS }}
+          XREAD_KEY_ALIAS: ${{ secrets.XREAD_KEY_ALIAS }}
         run: |
           mkdir -p android/signing
           printf '%s' "$KEYSTORE_B64" | base64 --decode > android/signing/release.keystore
-          test -s android/signing/release.keystore
+          # test -s 只判非空；base64 解出坏 keystore 也会过。这里用 keytool 实际
+          # 打开并校验口令与别名可用性，坏文件/错口令在此处就炸，而不是拖到
+          # assembleRelease 深处才发现（排查成本高且日志可能带口令长度信息）。
+          if ! keytool -list -keystore android/signing/release.keystore \
+               -storepass "$XREAD_KEYSTORE_PASS" -alias "${XREAD_KEY_ALIAS:-xread}" >/dev/null 2>&1; then
+            echo 'REFUSING TO BUILD: release.keystore 无法用提供口令打开（文件损坏或口令/别名错误）' >&2
+            exit 1
+          fi
+
+      - name: 交付自检前确认证书指纹 secret 非空
+        if: env.KEYSTORE_B64 != ''
+        env:
+          XREAD_CERT_SHA256: ${{ secrets.XREAD_CERT_SHA256 }}
+        run: |
+          if [ -z "${XREAD_CERT_SHA256:-}" ]; then
+            echo 'REFUSING TO SHIP: XREAD_CERT_SHA256 secret 为空/未配置，release 签名校验无法闭环' >&2
+            exit 1
+          fi
 
       - name: Kotlin 单测 + 打包
         env:
@@ -98,6 +127,8 @@ jobs:
 
       - name: 交付自检
         if: env.KEYSTORE_B64 != ''
+        env:
+          XREAD_CERT_SHA256: ${{ secrets.XREAD_CERT_SHA256 }}
         run: bash scripts/verify_apk.sh android/app/build/outputs/apk/release/app-release.apk
 
       - name: 收集产物
@@ -114,13 +145,28 @@ jobs:
           echo "file=$OUT" >> "$GITHUB_OUTPUT"
           ls -l "$OUT"
 
+      - name: 校验 tag 与 versionName 一致
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          versionName=$(grep -oE 'versionName[[:space:]]+"[^"]+"' android/app/build.gradle \
+            | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          # 发布版本形如 4.6.1-standalone，tag 应为去掉 -standalone 的 v4.6.1。
+          expected="v${versionName%-standalone}"
+          if [ "$expected" != "${GITHUB_REF_NAME}" ]; then
+            echo "ERROR: tag '${GITHUB_REF_NAME}' 与 versionName '${versionName}' 不一致（期望 '${expected}'）" >&2
+            echo "请把 tag 打在包含对应 versionName 的提交上，或先升 build.gradle 的 versionName 再打 tag。" >&2
+            exit 1
+          fi
+          echo "tag/versionName 一致: ${GITHUB_REF_NAME} == ${expected}"
+
       # 只在「签名包 + 打标签」的组合下生成：debug 包不能当热更新源，
       # 也不该让开发机构建产生更新清单。
       - name: 生成热更新清单
         if: startsWith(github.ref, 'refs/tags/v') && steps.apk.outputs.file == 'x-read-standalone.apk'
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, re
+          import hashlib, json, os, pathlib, re, sys
 
           gradle = pathlib.Path("android/app/build.gradle").read_text(encoding="utf-8")
           version = re.search(r'versionName\s+"([^"]+)"', gradle).group(1)
@@ -128,6 +174,13 @@ jobs:
           apk = pathlib.Path(os.environ["APK_FILE"])
           tag, repo = os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_REPOSITORY"]
           display = version.removesuffix("-standalone")
+
+          # 版本一致性：清单 version 必须与 tag 对应，否则客户端 isNewer() 会判定
+          # 「不更新」，用户永远收不到该版本（P1-1/P1-2）。
+          expected_tag = f"v{display}"
+          if expected_tag != tag:
+              sys.exit(f"ERROR: 清单 version '{display}' 与 tag '{tag}' 不一致（期望 '{expected_tag}'）")
+
           manifest = {
               "versionName": display,
               "versionCode": code,
@@ -135,6 +188,10 @@ jobs:
               "size": apk.stat().st_size,
               "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
               "notes": f"拾页 {display}",
+              # 签名占位：客户端验签尚未闭环（依赖 AppUpdate.kt，归 P0-A 负责）。
+              # alg 与 sign 在接入 CI 侧 Ed25519/HMAC 签名后填充；在此之前客户端
+              # 只能依赖 sha256 + HTTPS，详见 reports 的 P1-2。
+              "sign": {"alg": "none", "value": ""},
           }
           pathlib.Path("update.json").write_text(
               json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -155,6 +212,11 @@ jobs:
 
       - name: 附到 GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
+        # 发布是高风险动作：挂到 release 环境保护，配合 required reviewers 审批。
+        # 同时只在这一步临时提升 contents: write，其余步骤保持只读。
+        environment: release
+        permissions:
+          contents: write
         uses: softprops/action-gh-release@v3
         with:
           files: |
