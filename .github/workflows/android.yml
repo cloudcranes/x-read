@@ -35,7 +35,9 @@ jobs:
     name: 安卓 APK（arm64-v8a）
     runs-on: ubuntu-latest
     permissions:
-      contents: read # 默认只读；仅在创建 Release 的步骤按需临时提升为 write
+      # 打 tag 时需要创建/更新 Release，故 job 级给 write；发布审批由仓库侧
+      # 为 v* tag 配置 tag protection 与（可选）environment required reviewers 承担。
+      contents: write
     env:
       KEYSTORE_B64: ${{ secrets.XREAD_KEYSTORE_BASE64 }}
       CARGO_TERM_COLOR: always
@@ -212,11 +214,9 @@ jobs:
 
       - name: 附到 GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        # 发布是高风险动作：挂到 release 环境保护，配合 required reviewers 审批。
-        # 同时只在这一步临时提升 contents: write，其余步骤保持只读。
-        environment: release
-        permissions:
-          contents: write
+        # 发布审批：建议在仓库侧为 v* tag 配 tag protection、（可选）为发布步骤挂
+        # environment required reviewers。此处不强引用 environment，避免未配置时作业
+        # 因无法创建 environment 直接失败（会连 debug 构建一起拖垮）。
         uses: softprops/action-gh-release@v3
         with:
           files: |
