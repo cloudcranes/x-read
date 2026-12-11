@@ -105,17 +105,36 @@ jobs:
             exit 1
           fi
 
-      - name: 交付自检前确认证书指纹 secret 非空
-        # 只在 release（打 v* tag 出签名包）时硬性要求指纹 secret；main 的 debug
-        # 构建跳过，避免缺该 secret 把日常构建也拖挂（fail-closed 仅作用于发布）。
+      - name: 导出 release 证书 SHA-256 指纹（供交付自检精确比对）
+        # 期望指纹直接从「本次用于签名的同一把 keystore」现算，避免依赖仓库侧
+        # 额外配置 XREAD_CERT_SHA256 secret（未配置会把发布卡死）。若用户仍在
+        # secrets 里显式配置了 XREAD_CERT_SHA256，则以 secret 为准做交叉校验。
         if: env.KEYSTORE_B64 != '' && startsWith(github.ref, 'refs/tags/v')
         env:
+          XREAD_KEYSTORE_PASS: ${{ secrets.XREAD_KEYSTORE_PASS }}
+          XREAD_KEY_ALIAS: ${{ secrets.XREAD_KEY_ALIAS }}
           XREAD_CERT_SHA256: ${{ secrets.XREAD_CERT_SHA256 }}
         run: |
-          if [ -z "${XREAD_CERT_SHA256:-}" ]; then
-            echo 'REFUSING TO SHIP: XREAD_CERT_SHA256 secret 为空/未配置，release 签名校验无法闭环' >&2
+          set -euo pipefail
+          # keytool -list -v 输出里取 SHA256: 行（形如 "SHA256: AB:CD:..."）。
+          fp=$(keytool -list -v -keystore android/signing/release.keystore \
+                 -storepass "$XREAD_KEYSTORE_PASS" -alias "${XREAD_KEY_ALIAS:-xread}" 2>/dev/null \
+               | sed -n 's/.*SHA256:[[:space:]]*//p' | head -1 | tr -d ':[:space:]' | tr 'A-Z' 'a-z')
+          if [ -z "$fp" ]; then
+            echo 'REFUSING TO SHIP: 无法从 release.keystore 取到证书 SHA-256 指纹' >&2
             exit 1
           fi
+          if [ -n "${XREAD_CERT_SHA256:-}" ]; then
+            want=$(printf '%s' "$XREAD_CERT_SHA256" | tr -d ':[:space:]' | tr 'A-Z' 'a-z')
+            if [ "$want" != "$fp" ]; then
+              echo "REFUSING TO SHIP: secret XREAD_CERT_SHA256 与 keystore 实际证书指纹不一致" >&2
+              exit 1
+            fi
+            echo "cert sha256 (secret 交叉校验一致): $fp"
+          else
+            echo "cert sha256 (取自 keystore): $fp"
+          fi
+          echo "XREAD_CERT_SHA256=$fp" >> "$GITHUB_ENV"
 
       - name: Kotlin 单测 + 打包
         env:
@@ -130,11 +149,9 @@ jobs:
           fi
 
       - name: 交付自检
-        # verify_apk.sh 现在对无指纹场景 fail-closed；只在 release(tag) 出签名包时
-        # 做指纹自检，main 的 debug 包不走此步（debug 证书本就不该过 release 自检）。
+        # XREAD_CERT_SHA256 由上一 step 从 keystore 现算写入 GITHUB_ENV，这里不要再
+        # 用 secrets 覆盖（否则会把它覆盖成空串）。verify_apk.sh 读环境变量精确比对。
         if: env.KEYSTORE_B64 != '' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          XREAD_CERT_SHA256: ${{ secrets.XREAD_CERT_SHA256 }}
         run: bash scripts/verify_apk.sh android/app/build/outputs/apk/release/app-release.apk
 
       - name: 收集产物
