@@ -261,8 +261,10 @@ class Api(context: Context) {
         val index = directory.indexOfFirst { it.id == chapterId }
         if (index < 0) throw ApiException("章节不属于当前作品")
         var mangaImgs = emptyList<String>()
+        // book_id 让原生核心在主正文接口无内容时能回落到 chapters/full
+        // （主接口已出现 200 空响应；图文源与 full 回退链在 core 内完成）。
         val payload = try {
-            content("chapters/$chapterId")
+            content("chapters/$chapterId", "book_id=$bookId")
         } catch (e: Exception) {
             null
         }
