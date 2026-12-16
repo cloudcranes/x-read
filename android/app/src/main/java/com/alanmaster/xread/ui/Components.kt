@@ -341,7 +341,7 @@ fun ChipRow(options: List<Pair<String, () -> Unit>>, selected: String) {
  *
  * 不用 Material 的 `FilterChip` 它自带 8dp 圆角与 32dp 最小高度，
  * 一屏里会与封面（10dp）、抽屉（20dp）凑成三档圆角，且高度压不到设计要的 28dp。
- * v3 用直角 + 发丝线，选中态是朱红实底——与「刊物」语言一致。
+ * 圆角统一走主题令牌（radiusChip），选中态云台是实底、墨白是靛蓝描边 + 靛蓝字。
  */
 @Composable
 fun SelectChip(

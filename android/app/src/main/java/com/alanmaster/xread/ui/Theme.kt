@@ -64,14 +64,15 @@ object Space {
 /* ------------------------------ 圆角 ------------------------------ */
 
 /**
- * 圆角三档，**档位值随主题**。
+ * 圆角档位，**两套主题统一取圆角**（卡片 12 / 芯片 10 / 封面 8 / 抽屉 20dp）。
  *
- *  - [none] 卡片 / 芯片 / 输入框 / 按钮 —— 云台 8dp、墨白 0dp；
- *  - [sm]   封面 —— 云台 6dp、墨白 4dp；
- *  - [xl]   底部抽屉顶部 —— 两套都是 16dp。
+ *  - [none] 卡片 / 输入框 / 按钮 / 面板 —— 12dp；
+ *  - [sm]   封面 —— 8dp；
+ *  - [xl]   底部抽屉顶部 —— 20dp；
+ *  - 芯片、徽标等小控件取 `radiusChip` 10dp。
  *
- * 旧实现是写死的 0 / 10 / 20 三档（v3「刊」），换肤后必须跟着令牌走，
- * 否则云台主题会出现「书架圆角、我的页直角」的割裂。
+ * 旧实现墨白是直角、云台 8/6/16/6，整套界面边角生硬；现在所有边角统一走令牌，
+ * 页面里不要再写死 0dp 直角。
  */
 object Radius {
     /** 卡片、芯片、输入框、按钮。 */
@@ -210,10 +211,10 @@ private val ConsoleLight = ThemeTokens(
     sectionSearch = Color(0xFF06B6D4),
     sectionRead = Color(0xFFF59E0B),
     sectionListen = Color(0xFF10B981),
-    radiusCard = 8.dp,
-    radiusCover = 6.dp,
-    radiusSheet = 16.dp,
-    radiusChip = 6.dp,
+    radiusCard = 12.dp,
+    radiusCover = 8.dp,
+    radiusSheet = 20.dp,
+    radiusChip = 10.dp,
     serifDisplay = false,
 )
 
@@ -238,14 +239,14 @@ private val ConsoleDark = ThemeTokens(
     sectionSearch = Color(0xFF22D3EE),
     sectionRead = Color(0xFFFBBF24),
     sectionListen = Color(0xFF34D399),
-    radiusCard = 8.dp,
-    radiusCover = 6.dp,
-    radiusSheet = 16.dp,
-    radiusChip = 6.dp,
+    radiusCard = 12.dp,
+    radiusCover = 8.dp,
+    radiusSheet = 20.dp,
+    radiusChip = 10.dp,
     serifDisplay = false,
 )
 
-/** C「墨白」浅色：纯白墨黑 + 唯一靛蓝强调 + 直角。 */
+/** C「墨白」浅色：纯白墨黑 + 唯一靛蓝强调 + 圆角。 */
 private val InkLight = ThemeTokens(
     bg = Color(0xFFFFFFFF),
     surface = Color(0xFFFFFFFF),
@@ -269,10 +270,10 @@ private val InkLight = ThemeTokens(
     sectionSearch = Color(0xFF3B5BDB),
     sectionRead = Color(0xFF3B5BDB),
     sectionListen = Color(0xFF3B5BDB),
-    radiusCard = 0.dp,
-    radiusCover = 4.dp,
-    radiusSheet = 16.dp,
-    radiusChip = 0.dp,
+    radiusCard = 12.dp,
+    radiusCover = 8.dp,
+    radiusSheet = 20.dp,
+    radiusChip = 10.dp,
     serifDisplay = true,
 )
 
@@ -297,10 +298,10 @@ private val InkDark = ThemeTokens(
     sectionSearch = Color(0xFF7C8CF8),
     sectionRead = Color(0xFF7C8CF8),
     sectionListen = Color(0xFF7C8CF8),
-    radiusCard = 0.dp,
-    radiusCover = 4.dp,
-    radiusSheet = 16.dp,
-    radiusChip = 0.dp,
+    radiusCard = 12.dp,
+    radiusCover = 8.dp,
+    radiusSheet = 20.dp,
+    radiusChip = 10.dp,
     serifDisplay = true,
 )
 

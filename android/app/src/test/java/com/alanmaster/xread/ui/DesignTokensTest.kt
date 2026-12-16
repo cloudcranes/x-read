@@ -10,7 +10,7 @@ import org.junit.Test
  * 设计令牌守卫（两套主题 × 明暗 = 四套令牌）。
  *
  * 这里钉三件事，防止有人随手改色把可读性改坏：
- *  1. 圆角档位：云台 8/6/16/6，墨白 0/4/16/0；
+ *  1. 圆角档位：两套主题统一为 12/8/20/10（卡片/封面/抽屉/芯片），不再有直角；
  *  2. 间距网格：4dp 基网格（xxs=2dp 是唯一半格例外）；
  *  3. 对比度：三级文字 / 强调色上的反白字 / 按钮反白字 / 强调浅底上的文字，全部 ≥ 4.5。
  *
@@ -27,17 +27,23 @@ class DesignTokensTest {
     )
 
     @Test fun radiusStepsPerTheme() {
-        val console = tokensOf(AppTheme.CONSOLE, false)
-        assertEquals("云台卡片圆角 8dp", 8f, console.radiusCard.value)
-        assertEquals("云台封面圆角 6dp", 6f, console.radiusCover.value)
-        assertEquals("云台抽屉圆角 16dp", 16f, console.radiusSheet.value)
-        assertEquals("云台芯片圆角 6dp", 6f, console.radiusChip.value)
+        listOf("云台" to tokensOf(AppTheme.CONSOLE, false), "墨白" to tokensOf(AppTheme.INK, false))
+            .forEach { (name, t) ->
+                assertEquals("$name 卡片圆角 12dp", 12f, t.radiusCard.value)
+                assertEquals("$name 封面圆角 8dp", 8f, t.radiusCover.value)
+                assertEquals("$name 抽屉圆角 20dp", 20f, t.radiusSheet.value)
+                assertEquals("$name 芯片圆角 10dp", 10f, t.radiusChip.value)
+            }
+    }
 
-        val ink = tokensOf(AppTheme.INK, false)
-        assertEquals("墨白卡片必须直角", 0f, ink.radiusCard.value)
-        assertEquals("墨白封面圆角 4dp", 4f, ink.radiusCover.value)
-        assertEquals("墨白抽屉圆角 16dp", 16f, ink.radiusSheet.value)
-        assertEquals("墨白芯片必须直角", 0f, ink.radiusChip.value)
+    @Test fun noThemeHasSquareCorners() {
+        // 所有边角都做圆角：两套主题的四档圆角都必须大于 0
+        all.forEach { (name, t) ->
+            assertTrue("$name 卡片圆角不能为 0", t.radiusCard.value > 0f)
+            assertTrue("$name 封面圆角不能为 0", t.radiusCover.value > 0f)
+            assertTrue("$name 抽屉圆角不能为 0", t.radiusSheet.value > 0f)
+            assertTrue("$name 芯片圆角不能为 0", t.radiusChip.value > 0f)
+        }
     }
 
     @Test fun radiusIsSameInLightAndDark() {

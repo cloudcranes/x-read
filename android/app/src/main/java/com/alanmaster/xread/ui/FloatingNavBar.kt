@@ -44,12 +44,12 @@ fun FloatingNavBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 云台是「白面 + 细边 + 投影」的胶囊；墨白没有投影，改成 1dp 墨线描边的直角条。
+    // 两套主题都用胶囊形：云台是「白面 + 细边 + 投影」，墨白没有投影、用 1dp 墨线描边。
     val t = LocalTokens.current
     val ink = LocalAppTheme.current == AppTheme.INK
     Surface(
         modifier = modifier,
-        shape = if (ink) RoundedCornerShape(t.radiusCard) else RoundedCornerShape(percent = 50),
+        shape = RoundedCornerShape(percent = 50),
         color = t.surface,
         border = BorderStroke(1.dp, if (ink) t.inkStroke else t.rule),
         shadowElevation = if (ink) 0.dp else 12.dp,
@@ -63,9 +63,7 @@ fun FloatingNavBar(
                 val tint = if (selected) t.accent else t.ink2
                 Column(
                     modifier = Modifier
-                        .clip(
-                            if (ink) RoundedCornerShape(t.radiusChip) else RoundedCornerShape(percent = 50),
-                        )
+                        .clip(RoundedCornerShape(percent = 50))
                         .clickable(role = Role.Tab) { onSelect(index) }
                         .background(
                             when {

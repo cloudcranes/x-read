@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| 版本 | `4.8.0-standalone`（versionCode 41，应用内名称「拾页」） |
+| 版本 | `4.8.1-standalone`（versionCode 42，应用内名称「拾页」） |
 | 包名 | `com.alanmaster.xread.standalone` |
 | 适配 | minSdk 24 / targetSdk 34，仅 arm64-v8a |
 | 体积 | release 约 11.5 MiB（12,082,367 字节）：原生 `.so` 5.7 MB（APK 内不再压缩）、三套阅读字体压缩后 2.7 MB、DEX 与资源约 3 MB |

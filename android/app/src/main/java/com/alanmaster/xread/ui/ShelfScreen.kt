@@ -9,6 +9,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -100,8 +101,9 @@ import java.util.Locale
  * 书架页 用户的个人藏书、阅读进度、最近阅读与分组管理。
  *
  * 一套布局同时服务两套主题（云台 / 墨白）：
- * 页头（日期眉题 → 大标题 → 三枚入口 → 概览数字）→ 继续阅读卡 → 区块头 + 视图切换
- * → 筛选芯片 → 在架列表（高密度行）或封面网格。主题差异只落在部件层
+ * 页头（日期眉题 → 大标题 + 在架本数 → 刷新 / 搜索）→ 板块芯片（短剧入口打开时）
+ * → 在架工具条（状态筛选 + 排序 + 列表 / 网格切换，下一行分组芯片）
+ * → 在架列表（高密度行）或封面网格。主题差异只落在部件层
  * （圆角、边框、字号阶梯、分区图标），屏幕本身不按主题复制。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -168,8 +170,8 @@ fun ShelfScreen(
     // 默认停在「列表」：两套设计稿的默认视图都是高密度行，网格是可选视图。
     var listView by rememberSaveable { mutableStateOf(viewPrefs.getBoolean("list", true)) }
     val widthDp = LocalConfiguration.current.screenWidthDp
-    // 网格至少两列：手机上一列的封面网格会把整屏给一本书。
-    val columns = if (listView) 1 else shelfColumns(listView = false, widthDp = widthDp).coerceAtLeast(2)
+    // 网格按可用宽度自适应列数：手机 3 列、平板多列，一屏能看到更多封面。
+    val columns = if (listView) 1 else shelfGridColumns(widthDp)
 
     val ink = LocalAppTheme.current == AppTheme.INK
     val dramaTab = shelfMediaType == "drama"
@@ -257,13 +259,8 @@ fun ShelfScreen(
                         } else {
                             ShelfPageHead(
                                 refreshing = refreshing,
-                                sortable = !dramaTab,
-                                sort = shelfSort,
-                                group = shelfGroup,
-                                groups = shelfGroups,
-                                builtinGroups = builtinGroups,
-                                onSort = onSort,
-                                onGroupFilter = onGroupFilter,
+                                // 短剧板块下不报书数，免得和下面的订阅 / 收藏数量串台。
+                                count = if (dramaTab) null else shelf.size,
                                 onRefresh = onRefresh,
                                 onSearch = onSearch,
                             )
@@ -364,30 +361,26 @@ fun ShelfScreen(
                         }
                     } else {
                         /* -------------------- 在架 -------------------- */
-                        item(key = "shelf-section-head") {
-                            Spacer(Modifier.height(Space.xl))
-                            ShelfSectionHead(
-                                title = if (ink) "在架" else "我的书架",
-                                count = shelf.size,
-                                listView = listView,
-                                onToggleView = {
-                                    listView = !listView
-                                    viewPrefs.edit().putBoolean("list", listView).apply()
-                                },
-                            )
-                        }
-
+                        // 排序 / 分组 / 状态筛选收进同一条工具条，不再单独画「在架 N 本」区块头
+                        // （页头标题旁已经报数），首屏留给书。
                         if (!selecting) {
-                            item(key = "shelf-filters") {
-                                ShelfFilterChips(
+                            item(key = "shelf-toolbar") {
+                                ShelfToolbar(
                                     status = shelfStatus,
                                     onStatus = onStatusFilter,
+                                    sort = shelfSort,
+                                    onSort = onSort,
                                     group = shelfGroup,
                                     groups = shelfGroups,
                                     builtinGroups = builtinGroups,
                                     onGroup = { key ->
                                         onGroupFilter(key)
                                         onSort("group")
+                                    },
+                                    listView = listView,
+                                    onToggleView = {
+                                        listView = !listView
+                                        viewPrefs.edit().putBoolean("list", listView).apply()
                                     },
                                 )
                             }
@@ -524,6 +517,7 @@ fun ShelfScreen(
                 ShelfSelectionActions(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .padding(horizontal = Space.gutter)
                         .padding(bottom = Space.navFloat),
                     count = selectedBooks.size,
                     onGroup = { onBatchGroup(selectedBooks); exitSelection() },
@@ -539,21 +533,15 @@ fun ShelfScreen(
 /* --------------------------- 页头 --------------------------- */
 
 /**
- * 页头 日期眉题 → 大标题 → 入口图标。
+ * 页头 日期眉题 → 大标题（旁带在架本数）→ 刷新 / 搜索两枚入口。
  *
- * 入口按设计稿是 刷新 / 排序 / 分组 三枚；搜索在设计稿里没有位置，
- * 但 [onSearch] 是真实入口，收成第四枚图标而不是砍掉。
+ * 排序与分组不再占页头方格：它们和状态筛选同属「看哪一批书」，
+ * 一起收进下方工具条 [ShelfToolbar]，页头只留真正作用于整页的动作。
  */
 @Composable
 private fun ShelfPageHead(
     refreshing: Boolean,
-    sortable: Boolean,
-    sort: String,
-    group: String,
-    groups: List<String>,
-    builtinGroups: List<ShelfGrouping.Group>,
-    onSort: (String) -> Unit,
-    onGroupFilter: (String) -> Unit,
+    count: Int?,
     onRefresh: () -> Unit,
     onSearch: () -> Unit,
 ) {
@@ -576,15 +564,12 @@ private fun ShelfPageHead(
             kotlinx.coroutines.delay((next.timeInMillis - now).coerceAtLeast(1000L))
         }
     }
-    var sortOpen by remember { mutableStateOf(false) }
-    var groupOpen by remember { mutableStateOf(false) }
-    val sortOptions = listOf("最近" to "recent", "入架" to "added", "书名" to "title")
 
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = Space.gutter)
-            .padding(top = Space.xl, bottom = Space.md),
+            .padding(top = Space.xl, bottom = Space.xs),
     ) {
         Text(
             text = todayState.value,
@@ -594,13 +579,27 @@ private fun ShelfPageHead(
             color = tokens.ink3,
         )
         Spacer(Modifier.height(Space.sm))
-        Row(verticalAlignment = Alignment.Top) {
-            Text(
-                text = "书架",
-                style = MaterialTheme.typography.displayLarge,
-                color = MaterialTheme.colorScheme.onBackground,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
                 modifier = Modifier.weight(1f),
-            )
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    text = "书架",
+                    style = MaterialTheme.typography.displayLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                if (count != null) {
+                    Spacer(Modifier.width(Space.sm))
+                    Text(
+                        text = "$count 本",
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = tokens.ink3,
+                        modifier = Modifier.padding(bottom = 5.dp),
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                 ShelfHeadButton(
                     enabled = !refreshing,
@@ -615,94 +614,6 @@ private fun ShelfPageHead(
                         )
                     } else {
                         Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp), tint = tokens.ink)
-                    }
-                }
-                if (sortable) {
-                    Box {
-                        ShelfHeadButton(onClick = { sortOpen = true }, description = "排序") {
-                            Icon(Icons.AutoMirrored.Filled.Sort, null, Modifier.size(18.dp), tint = tokens.ink)
-                        }
-                        DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
-                            sortOptions.forEach { (label, key) ->
-                                DropdownMenuItem(
-                                    text = { Text(label, fontSize = 13.sp) },
-                                    trailingIcon = if (sort == key) {
-                                        { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }
-                                    } else null,
-                                    onClick = {
-                                        onSort(key)
-                                        sortOpen = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Box {
-                        ShelfHeadButton(onClick = { groupOpen = true }, description = "分组") {
-                            Icon(Icons.Filled.Category, null, Modifier.size(18.dp), tint = tokens.ink)
-                        }
-                        DropdownMenu(expanded = groupOpen, onDismissRequest = { groupOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("全部分组", fontSize = 13.sp) },
-                                trailingIcon = if (sort == "group" && group.isBlank()) {
-                                    { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }
-                                } else null,
-                                onClick = {
-                                    onGroupFilter("")
-                                    onSort("group")
-                                    groupOpen = false
-                                },
-                            )
-                            groups.forEach { g ->
-                                DropdownMenuItem(
-                                    text = { Text(g, fontSize = 13.sp) },
-                                    trailingIcon = if (sort == "group" && group == g) {
-                                        { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }
-                                    } else null,
-                                    onClick = {
-                                        onGroupFilter(g)
-                                        onSort("group")
-                                        groupOpen = false
-                                    },
-                                )
-                            }
-                            // 自动分组排在手工分组之后 它们是现算的，改不了也删不掉，
-                            // 放在上面会让人以为能编辑。
-                            if (builtinGroups.isNotEmpty()) {
-                                DividerLine()
-                                Text(
-                                    text = "自动分组",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(
-                                        start = 16.dp, top = Space.sm, bottom = Space.xs,
-                                    ),
-                                )
-                                builtinGroups.forEach { g ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(g.label, fontSize = 13.sp)
-                                                Spacer(Modifier.width(Space.sm))
-                                                Text(
-                                                    text = "${g.count}",
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        },
-                                        trailingIcon = if (sort == "group" && group == g.key) {
-                                            { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }
-                                        } else null,
-                                        onClick = {
-                                            onGroupFilter(g.key)
-                                            onSort("group")
-                                            groupOpen = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
                 ShelfHeadButton(onClick = onSearch, description = "搜索书架") {
@@ -739,6 +650,7 @@ private fun ShelfProgressBar(progress: Float, modifier: Modifier = Modifier) {
     Box(
         modifier
             .height(2.dp)
+            .clip(RoundedCornerShape(1.dp))
             .background(tokens.rule),
     ) {
         Box(
@@ -750,37 +662,154 @@ private fun ShelfProgressBar(progress: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/* --------------------------- 区块头与筛选 --------------------------- */
+/* --------------------------- 在架工具条 --------------------------- */
 
+/**
+ * 在架工具条 状态芯片 + 排序 + 列表 / 网格切换，下一行分组芯片。
+ *
+ * 状态芯片与分组芯片都用流式换行：芯片多时换行显示，不会在屏幕右缘被切掉半截。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ShelfSectionHead(
-    title: String,
-    count: Int,
+private fun ShelfToolbar(
+    status: String,
+    onStatus: (String) -> Unit,
+    sort: String,
+    onSort: (String) -> Unit,
+    group: String,
+    groups: List<String>,
+    builtinGroups: List<ShelfGrouping.Group>,
+    onGroup: (String) -> Unit,
     listView: Boolean,
     onToggleView: () -> Unit,
 ) {
     val tokens = LocalTokens.current
-    Row(
+    val statusOptions = remember {
+        listOf("all" to "全部") + ShelfItem.STATUS_LABELS.toList()
+    }
+    Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = Space.gutter, vertical = Space.md),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = Space.gutter)
+            .padding(top = Space.sm, bottom = Space.xs),
     ) {
-        SectionIconBlock(
-            icon = Icons.Filled.LocalLibrary,
-            tint = SectionTint.Shelf,
-            size = 28.dp,
-        )
-        Spacer(Modifier.width(Space.sm))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineMedium,
-            color = tokens.ink,
-        )
-        Spacer(Modifier.width(Space.sm))
-        Text(text = "$count 本", fontSize = 11.sp, lineHeight = 16.sp, color = tokens.ink3)
-        Spacer(Modifier.weight(1f))
-        ShelfViewSeg(listView = listView, onToggle = onToggleView)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                verticalArrangement = Arrangement.spacedBy(Space.sm),
+            ) {
+                statusOptions.forEach { (key, label) ->
+                    SelectChip(
+                        label = label,
+                        selected = status == key,
+                        onClick = { onStatus(key) },
+                    )
+                }
+            }
+            Spacer(Modifier.width(Space.sm))
+            ShelfSortChip(sort = sort, onSort = onSort)
+            Spacer(Modifier.width(Space.sm))
+            ShelfViewSeg(listView = listView, onToggle = onToggleView)
+        }
+        if (groups.isNotEmpty() || builtinGroups.isNotEmpty()) {
+            Spacer(Modifier.height(Space.sm))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "分组",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = tokens.ink3,
+                )
+                Spacer(Modifier.width(Space.sm))
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                    verticalArrangement = Arrangement.spacedBy(Space.sm),
+                ) {
+                    SelectChip(
+                        label = "全部分组",
+                        selected = group.isBlank(),
+                        onClick = { onGroup("") },
+                    )
+                    groups.forEach { g ->
+                        SelectChip(label = g, selected = group == g, onClick = { onGroup(g) })
+                    }
+                    // 自动分组排在手工分组之后 它们是现算的，改不了也删不掉。
+                    builtinGroups.forEach { g ->
+                        SelectChip(
+                            label = "${g.label} ${g.count}",
+                            selected = group == g.key,
+                            onClick = { onGroup(g.key) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 排序芯片 外观同 [SelectChip]，点开是三选一菜单。 */
+@Composable
+private fun ShelfSortChip(sort: String, onSort: (String) -> Unit) {
+    val tokens = LocalTokens.current
+    val ink = LocalAppTheme.current == AppTheme.INK
+    var open by remember { mutableStateOf(false) }
+    val options = remember {
+        listOf("recent" to "最近", "added" to "入架", "title" to "书名")
+    }
+    // 「分组」排序由点分组芯片带入，菜单里没有这一项，但当前状态要如实显示。
+    val label = shelfSortLabel(sort)
+    Box {
+        Surface(
+            modifier = Modifier
+                .height(28.dp)
+                .clickable(role = Role.Button) { open = true }
+                .semantics { contentDescription = "排序：$label" },
+            shape = MaterialTheme.shapes.small,
+            color = Color.Transparent,
+            border = BorderStroke(
+                1.dp,
+                if (ink) tokens.rule else MaterialTheme.colorScheme.outline,
+            ),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Sort,
+                    contentDescription = null,
+                    tint = if (ink) tokens.ink2 else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = if (ink) tokens.ink2 else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (key, optionLabel) ->
+                DropdownMenuItem(
+                    text = { Text(optionLabel, fontSize = 13.sp) },
+                    trailingIcon = if (sort == key) {
+                        { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }
+                    } else null,
+                    onClick = {
+                        onSort(key)
+                        open = false
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -840,64 +869,6 @@ private fun ShelfViewSegCell(
     }
 }
 
-/**
- * 状态 + 分组筛选合成一排芯片。
- *
- * 两类筛选各管一件事（我读到哪一步 / 这本书归在哪），但都属于「看哪一批书」，
- * 分两排会让首屏被工具条吃掉半屏。
- */
-@Composable
-private fun ShelfFilterChips(
-    status: String,
-    onStatus: (String) -> Unit,
-    group: String,
-    groups: List<String>,
-    builtinGroups: List<ShelfGrouping.Group>,
-    onGroup: (String) -> Unit,
-) {
-    val statusOptions = remember {
-        listOf("all" to "全部") + ShelfItem.STATUS_LABELS.toList()
-    }
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = Space.gutter),
-        horizontalArrangement = Arrangement.spacedBy(Space.sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        items(statusOptions, key = { "status-${it.first}" }) { (key, label) ->
-            SelectChip(label = label, selected = status == key, onClick = { onStatus(key) })
-        }
-        if (groups.isNotEmpty() || builtinGroups.isNotEmpty()) {
-            item(key = "group-gap") {
-                Box(
-                    Modifier
-                        .width(1.dp)
-                        .height(16.dp)
-                        .background(MaterialTheme.colorScheme.outline),
-                )
-            }
-            item(key = "group-all") {
-                SelectChip(
-                    label = "全部分组",
-                    selected = group.isBlank(),
-                    onClick = { onGroup("") },
-                )
-            }
-            items(groups, key = { "group-$it" }) { g ->
-                SelectChip(label = g, selected = group == g, onClick = { onGroup(g) })
-            }
-            // 自动分组排在手工分组之后 它们是现算的，改不了也删不掉。
-            items(builtinGroups, key = { "builtin-${it.key}" }) { g ->
-                SelectChip(
-                    label = "${g.label} ${g.count}",
-                    selected = group == g.key,
-                    onClick = { onGroup(g.key) },
-                )
-            }
-        }
-    }
-}
-
 /* --------------------------- 在架行 --------------------------- */
 
 /**
@@ -922,7 +893,6 @@ private fun ShelfItemRow(
     onLongPress: (Book) -> Unit,
 ) {
     val tokens = LocalTokens.current
-    val ink = LocalAppTheme.current == AppTheme.INK
     val book = item.book
     val progress = shelfProgress(item)
     val newCount = shelfNewChapters(item, newChapters)
@@ -942,21 +912,15 @@ private fun ShelfItemRow(
     val edge = tokens.rule
     val onClick: () -> Unit = { if (selecting) onToggle(book) else onOpen(book) }
     val onLong: () -> Unit = if (selecting) ({ onToggle(book) }) else ({ onLongPress(book) })
-    // 右侧徽标：有新章优先报更新；云台再报进度 / 状态，墨白的状态在左侧状态行里。
-    val sideBadge: Pair<String, BadgeTone>? = when {
-        newCount != null -> "更新 $newCount 章" to BadgeTone.Accent
-        ink -> null
-        progress != null && progress < 1f -> "已读 ${(progress * 100).toInt()}%" to BadgeTone.Plain
-        else -> statusLabel to if (done) BadgeTone.Solid else BadgeTone.Plain
-    }
-    val sideText = if (ink) item.group else {
-        listOf(item.group, statusLabel).filter { it.isNotBlank() }.joinToString(" · ")
-    }
+    // 右侧只放书自身的归属信息：有新章报更新，其次分组名。
+    // 状态与进度统一放左侧进度行，两套主题一致，也不再和「已读 X%」重复。
+    val sideBadge: Pair<String, BadgeTone>? = newCount?.let { "更新 $it 章" to BadgeTone.Accent }
+    val sideText = item.group
 
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = if (framed) Space.gutter else 0.dp)
+            .padding(horizontal = Space.gutter)
             .clip(shape)
             .background(if (framed) MaterialTheme.colorScheme.surface else Color.Transparent)
             .then(
@@ -985,7 +949,8 @@ private fun ShelfItemRow(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Space.md, vertical = Space.md),
+                    // 墨白不画外框，行内容直接对齐页面安全边距（与页头、芯片同一条竖线）。
+                    .padding(horizontal = if (framed) Space.md else 0.dp, vertical = Space.md),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BookCover(
@@ -1023,13 +988,11 @@ private fun ShelfItemRow(
                         Modifier.padding(top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (ink) {
-                            ShelfBadge(
-                                text = statusLabel,
-                                tone = if (done) BadgeTone.Solid else BadgeTone.Plain,
-                            )
-                            Spacer(Modifier.width(Space.sm))
-                        }
+                        ShelfBadge(
+                            text = statusLabel,
+                            tone = if (done) BadgeTone.Solid else BadgeTone.Plain,
+                        )
+                        Spacer(Modifier.width(Space.sm))
                         if (progress != null) {
                             ShelfProgressBar(progress, Modifier.width(56.dp))
                             Spacer(Modifier.width(Space.sm))
@@ -1044,23 +1007,25 @@ private fun ShelfItemRow(
                         )
                     }
                 }
-                Column(
-                    Modifier.padding(start = Space.sm),
-                    horizontalAlignment = Alignment.End,
-                ) {
-                    if (sideBadge != null) {
-                        ShelfBadge(text = sideBadge.first, tone = sideBadge.second)
-                    }
-                    if (sideText.isNotBlank()) {
-                        Text(
-                            text = sideText,
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            letterSpacing = 0.6.sp,
-                            color = tokens.ink3,
-                            maxLines = 1,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
+                if (sideBadge != null || sideText.isNotBlank()) {
+                    Column(
+                        Modifier.padding(start = Space.sm),
+                        horizontalAlignment = Alignment.End,
+                    ) {
+                        if (sideBadge != null) {
+                            ShelfBadge(text = sideBadge.first, tone = sideBadge.second)
+                        }
+                        if (sideText.isNotBlank()) {
+                            Text(
+                                text = sideText,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                letterSpacing = 0.6.sp,
+                                color = tokens.ink3,
+                                maxLines = 1,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1409,6 +1374,7 @@ private fun ShelfSelectionActions(
     val enabled = count > 0
     Surface(
         modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(Radius.none),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -1470,15 +1436,15 @@ private fun ShelfMediaTabs(
         // 短剧入口收起时连 chip 一起收 否则点进去只有空状态页。
         if (showDrama) add("drama" to "短剧")
     }
-    LazyRow(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = Space.gutter)
             .height(36.dp),
-        contentPadding = PaddingValues(horizontal = Space.gutter),
         horizontalArrangement = Arrangement.spacedBy(Space.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        items(tabs, key = { it.first }) { (key, label) ->
+        tabs.forEach { (key, label) ->
             SelectChip(
                 label = label,
                 selected = selected == key,
@@ -1661,6 +1627,29 @@ private fun RecentDramaCard(
  */
 internal fun shelfColumns(listView: Boolean, widthDp: Int): Int =
     if (!listView && widthDp >= 720) 2 else 1
+
+/**
+ * 书架网格视图的列数。
+ *
+ * 和发现页网格同一套思路：按可用宽度自适应，最小格宽 96dp、列距 12dp。
+ * 手机（360–430dp）落在 3 列，平板自动加到 6 列左右，不再是两列大封面
+ * 一屏只看到一行半。
+ */
+internal fun shelfGridColumns(widthDp: Int, minCellDp: Int = 96, spacingDp: Int = 12): Int {
+    val available = widthDp - 2 * ShelfGridGutterDp
+    return ((available + spacingDp) / (minCellDp + spacingDp)).coerceAtLeast(2)
+}
+
+/** 与 [Space.gutter] 一致的 20dp，供纯 Kotlin 的列数换算使用。 */
+private const val ShelfGridGutterDp = 20
+
+/** 排序芯片上的当前排序文案；分组排序由点分组芯片带入，不在菜单三选一里。 */
+internal fun shelfSortLabel(sort: String): String = when (sort) {
+    "added" -> "入架"
+    "title" -> "书名"
+    "group" -> "分组"
+    else -> "最近"
+}
 
 /* --------------------------- 空态 --------------------------- */
 

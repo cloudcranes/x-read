@@ -29,4 +29,28 @@ class ShelfColumnsTest {
     @Test fun justBelowThresholdKeepsOneColumn() {
         assertEquals(1, shelfColumns(listView = false, widthDp = 719))
     }
+
+    @Test fun gridViewFitsThreeColumnsOnPhones() {
+        // 手机 360–430dp：三列紧凑封面，不再是两列大封面只看到一行半
+        assertEquals(3, shelfGridColumns(360))
+        assertEquals(3, shelfGridColumns(392))
+        assertEquals(3, shelfGridColumns(430))
+    }
+
+    @Test fun gridViewStaysAtLeastTwoColumnsOnTinyScreens() {
+        assertEquals(2, shelfGridColumns(320))
+    }
+
+    @Test fun gridViewScalesUpOnTablets() {
+        assertEquals(6, shelfGridColumns(720))
+        assertEquals(9, shelfGridColumns(1024))
+    }
+
+    @Test fun sortChipLabelMatchesSortKey() {
+        assertEquals("最近", shelfSortLabel("recent"))
+        assertEquals("入架", shelfSortLabel("added"))
+        assertEquals("书名", shelfSortLabel("title"))
+        assertEquals("分组", shelfSortLabel("group"))
+        assertEquals("最近", shelfSortLabel("unknown"))
+    }
 }
