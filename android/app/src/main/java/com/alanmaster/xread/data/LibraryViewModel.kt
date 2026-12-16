@@ -1776,9 +1776,10 @@ class LibraryViewModel(private val api: Api, val offline: OfflineRepo) : ViewMod
         // 书架标记要先算 刚进正文时报的就是已保存的段落，会走下面的提前返回。
         // 也放在节流判断之前——同一章里一路读到底同样要能触发。
         s.book?.let { b ->
-            val lastParagraph = s.flow.lastOrNull { it.id == chapterId }?.paragraphs?.lastIndex ?: -1
+            // 漫画章节的「段落下标」其实是图片页下标，末页才算读完。
+            val lastIndex = s.flow.lastOrNull { it.id == chapterId }?.lastContentIndex ?: -1
             val atEnd = s.chapters.isNotEmpty() && chIndex >= s.chapters.size - 1 &&
-                lastParagraph >= 0 && index >= lastParagraph
+                lastIndex >= 0 && index >= lastIndex
             advanceShelfStatus(b.bookId, atEnd)
         }
         if (s.currentChapterId == chapterId && s.currentParagraph == index) return

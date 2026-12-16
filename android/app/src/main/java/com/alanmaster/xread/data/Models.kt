@@ -137,6 +137,9 @@ data class ChapterContent(
 ) {
     val isManga: Boolean get() = images.isNotEmpty()
 
+    /** 本章最后一个内容项的下标（正文是最后一段，漫画是最后一页）；空章返回 -1。 */
+    val lastContentIndex: Int get() = if (isManga) images.lastIndex else paragraphs.lastIndex
+
     val text: String get() = paragraphs.joinToString("\n")
 
     /**

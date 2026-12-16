@@ -29,6 +29,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -111,7 +112,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -167,6 +170,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import java.io.File
 import com.alanmaster.xread.R
@@ -292,7 +297,7 @@ fun ReaderScreen(
     onMoreParagraphComments: () -> Unit = {},
     /** 段评点赞/取消点赞。 */
     onToggleParagraphCommentDigg: (String) -> Unit = {},
-    /** 这本书是不是有声书；只有有声书才在底栏露出「听书」入口。 */
+    /** 这本书是不是有声书。有声书保留在线音频入口；普通文字书也能直接听本机朗读。 */
     isAudio: Boolean = false,
 ) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -404,6 +409,21 @@ fun ReaderScreen(
     val visibleChapter = flow.getOrNull(visibleChapIdx)
     val activeChapterId = visibleChapter?.id ?: currentChapterId
     val activeChapter = visibleChapter ?: flow.firstOrNull { it.id == currentChapterId } ?: flow.firstOrNull()
+    /** 是否处于漫画翻页模式；正文列表不参与排版与进度上报。 */
+    val mangaPaged = activeChapter?.isManga == true && prefs.mangaMode == "paged"
+    /**
+     * 翻页模式当前页；条漫与正文不使用。
+     *
+     * 按章与跳章请求重置成恢复出来的页码，避免切章瞬间还拿着上一章的页码上报进度，
+     * 把刚恢复的阅读位置写回第 0 页。恢复来源取显式跳转段落与实时当前位置的较大者：
+     * 条漫切到翻页时，跳章请求的段落是旧的，实时位置才对应屏幕上看到的那一页。
+     */
+    val mangaRestorePara = maxOf(scrollParagraph, initialParagraph)
+    var mangaPage by remember(activeChapterId, scrollRequest, prefs.mangaMode) {
+        mutableIntStateOf(
+            MangaPaging.restorePage(mangaRestorePara, activeChapter?.images?.size ?: 0),
+        )
+    }
 
     /**
      * 跨章章名浮现。
@@ -438,8 +458,8 @@ fun ReaderScreen(
     val liveOnProgress by rememberUpdatedState(onProgress)
     // key 只跟「跳章请求」和「流从空变成非空」 往上接一章会让 flow.first() 换人，
     // 若把它也算进 key，每接一章都会把读者拽回章首。
-    LaunchedEffect(scrollRequest, flow.isEmpty()) {
-        if (flow.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(scrollRequest, flow.isEmpty(), mangaPaged) {
+        if (flow.isEmpty() || mangaPaged) return@LaunchedEffect
         val targetChapId = if (scrollChapterId.isNotEmpty()) scrollChapterId else currentChapterId
         val chapIdx = flow.indexOfFirst { it.id == targetChapId }.coerceAtLeast(0)
         val targetPara = if (scrollParagraph >= 0) scrollParagraph else initialParagraph
@@ -457,6 +477,33 @@ fun ReaderScreen(
             current.getOrNull(k)?.let { c ->
                 liveOnProgress(c.id, p)
             }
+        }
+    }
+
+    // 从翻页漫画切回条漫/正文时，列表不在组合里，位置不会跟着页码走，按当前页复位一次。
+    var wasMangaPaged by remember { mutableStateOf(false) }
+    LaunchedEffect(mangaPaged, flow.isEmpty()) {
+        if (mangaPaged) {
+            wasMangaPaged = true
+            return@LaunchedEffect
+        }
+        if (!wasMangaPaged || flow.isEmpty()) return@LaunchedEffect
+        wasMangaPaged = false
+        val chapIdx = flow.indexOfFirst { it.id == activeChapterId }.coerceAtLeast(0)
+        val targetIndex = if (initialParagraph <= 0) {
+            ReaderFlow.headerOf(flow, chapIdx)
+        } else {
+            ReaderFlow.indexOf(flow, chapIdx, initialParagraph)
+        }
+        if (targetIndex in 0 until ReaderFlow.bodyItems(flow)) {
+            listState.scrollToItem(targetIndex)
+        }
+    }
+
+    // 翻页模式用自己的 pagerState，进度不会经上面的列表路径上报；这里单独把页码接出去。
+    LaunchedEffect(mangaPaged, activeChapterId, mangaPage) {
+        if (mangaPaged && activeChapterId.isNotEmpty()) {
+            liveOnProgress(activeChapterId, mangaPage)
         }
     }
 
@@ -539,10 +586,12 @@ fun ReaderScreen(
 
     // 页脚口径：**本章**进度（章内段落偏移 / 本章段数）+ 当前章序号 / 总章数。
     // 旧实现给的是全书百分比（按章等权估算），与「14 / 2007」这类章序号并排会互相打架。
-    val chapterProgress by remember(listState, flow) {
+    val chapterProgress by remember(listState, flow, mangaPaged, mangaPage, activeChapterId) {
         derivedStateOf {
             if (flow.isEmpty()) {
                 0f
+            } else if (mangaPaged) {
+                MangaPaging.pageProgress(mangaPage, activeChapter?.images?.size ?: 0)
             } else {
                 val (k, p) = ReaderFlow.locate(flow, listState.firstVisibleItemIndex)
                 val size = ReaderFlow.contentSize(flow[k])
@@ -664,13 +713,18 @@ fun ReaderScreen(
 
                 flow.all { it.paragraphs.isEmpty() && it.images.isEmpty() } -> ReaderEmpty(onRetry = onRetry)
 
-                activeChapter?.isManga == true && prefs.mangaMode == "paged" -> MangaPagedReader(
-                    chapter = activeChapter,
-                    palette = palette,
-                    onTapCenter = { toggleChrome() },
-                    onPrevChapter = onPrev,
-                    onNextChapter = onNext,
-                )
+                activeChapter?.isManga == true && prefs.mangaMode == "paged" -> key(activeChapterId, scrollRequest, prefs.mangaMode) {
+                    MangaPagedReader(
+                        chapter = activeChapter,
+                        palette = palette,
+                        prefs = prefs,
+                        initialPage = MangaPaging.restorePage(mangaRestorePara, activeChapter.images.size),
+                        onPage = { mangaPage = it },
+                        onTapCenter = { toggleChrome() },
+                        onPrevChapter = onPrev,
+                        onNextChapter = onNext,
+                    )
+                }
 
                 else -> ReaderBody(
                     flow = flow,
@@ -678,6 +732,7 @@ fun ReaderScreen(
                     bookTitle = bookTitle,
                     prefs = prefs,
                     palette = palette,
+                    chromeVisible = chromeVisible,
                     listState = listState,
                     findQuery = findQuery,
                     findActiveChapterId = findHits.getOrNull(findCursor)
@@ -731,7 +786,8 @@ fun ReaderScreen(
 
             // ---------- 页脚 本章进度 / 章序号 / 时钟 ----------
             // 页脚压在正文上，所以**颜色跟阅读底色**（palette），几何与数字排版跟外壳令牌。
-            if (!chromeVisible && !settingsVisible && !paragraphCommentOpen) {
+            // 翻页模式的页码条常驻底部，两者会叠在同一区域，所以那种模式下不画页脚。
+            if (!chromeVisible && !settingsVisible && !paragraphCommentOpen && !mangaPaged) {
                 ReaderFooter(
                     chapterPercent = chapterProgress,
                     chapterOrdinal = chapterOrdinal,
@@ -784,7 +840,7 @@ fun ReaderScreen(
                     ReaderBottomBar(
                         palette = palette,
                         ttsSpeaking = ttsSpeaking,
-                        isAudio = isAudio,
+                        showTts = activeChapter?.isManga != true,
                         onOpenToc = { scope.launch { drawer.open() } },
                         onOpenComments = { onOpenParagraphComments(activeChapterId, visibleParaIdx) },
                         onOpenSettings = { settingsVisible = true },
@@ -1092,6 +1148,7 @@ private fun ReaderBody(
     palette: ReaderPalette,
     listState: LazyGridState,
     findQuery: String,
+    chromeVisible: Boolean,
     findActiveChapterId: String,
     findActiveParagraph: Int,
     bubblesByChapter: Map<String, List<ParagraphBubble>>,
@@ -1466,6 +1523,7 @@ private fun ReaderBody(
                         palette = palette,
                         index = imgIdx,
                         total = chapter.images.size,
+                        showBadge = chromeVisible,
                     )
                 }
             } else {
@@ -1690,22 +1748,80 @@ private fun ChapterEndCard(
     }
 }
 
-/** 条漫模式图片项 自适应填满屏幕宽度、按原图比例自适应高度、右下角显示轻量半透明页码。 */
+/** 漫画图片数据源 本地路径转 File，网络地址原样交给 Coil。 */
+private fun mangaImageModel(imgPath: String): Any =
+    if (imgPath.startsWith("/") || imgPath.startsWith("file://")) {
+        File(imgPath.removePrefix("file://"))
+    } else {
+        imgPath
+    }
+
+/** 图片加载中的占位 用页码而不是转圈，弱网下也能看出当前是第几页。 */
+@Composable
+private fun MangaImagePlaceholder(
+    index: Int,
+    total: Int,
+    palette: ReaderPalette,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(
+                color = palette.accent,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.height(Space.sm))
+            Text(
+                text = "第 ${index + 1} / $total 页",
+                fontSize = 12.sp,
+                color = palette.dim,
+            )
+        }
+    }
+}
+
+/** 图片加载失败的兜底 给出原因与重试入口，而不是留一块空白。 */
+@Composable
+private fun MangaImageError(
+    index: Int,
+    total: Int,
+    palette: ReaderPalette,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "第 ${index + 1} / $total 页加载失败",
+                fontSize = 12.sp,
+                color = palette.dim,
+            )
+            TextButton(onClick = onRetry) {
+                Text(text = "重试", fontSize = 13.sp, color = palette.accent)
+            }
+        }
+    }
+}
+
+/** 条漫模式图片项 自适应填满屏幕宽度、按原图比例自适应高度；加载中给占位、失败可重试。 */
 @Composable
 private fun MangaImageItem(
     imgPath: String,
     palette: ReaderPalette,
     index: Int,
     total: Int,
+    showBadge: Boolean,
 ) {
     val context = LocalContext.current
-    val model = remember(imgPath) {
-        if (imgPath.startsWith("/") || imgPath.startsWith("file://")) {
-            File(imgPath.removePrefix("file://"))
-        } else {
-            imgPath
-        }
-    }
+    val model = remember(imgPath) { mangaImageModel(imgPath) }
+    var attempt by remember(imgPath) { mutableIntStateOf(0) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1713,38 +1829,71 @@ private fun MangaImageItem(
             .background(palette.background),
         contentAlignment = Alignment.Center,
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(model)
-                .crossfade(true)
-                .build(),
-            contentDescription = "第 ${index + 1} 页",
-            contentScale = ContentScale.FillWidth,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(Space.xs)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color.Black.copy(alpha = 0.55f))
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-        ) {
-            Text(
-                text = "${index + 1} / $total",
-                fontSize = 10.sp,
-                color = Color.White,
+        key(attempt) {
+            SubcomposeAsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(model)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = "第 ${index + 1} 页",
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxWidth(),
+                loading = {
+                    MangaImagePlaceholder(
+                        index = index,
+                        total = total,
+                        palette = palette,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(3f / 4f),
+                    )
+                },
+                error = {
+                    MangaImageError(
+                        index = index,
+                        total = total,
+                        palette = palette,
+                        onRetry = { attempt++ },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(3f / 4f),
+                    )
+                },
             )
+        }
+        if (showBadge) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(Space.xs)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "${index + 1} / $total",
+                    fontSize = 10.sp,
+                    color = Color.White,
+                )
+            }
         }
     }
 }
 
-/** 漫画翻页阅读器 左右横滑切页、轻点中心唤出菜单、底部常显章名与页码。 */
+/**
+ * 漫画翻页阅读器 左右横滑切页、点按左右翻页、音量键翻页、轻点中心唤出菜单。
+ *
+ * 页码与进度经 [onPage] 回传给外层，恢复阅读位置与页脚百分比都走同一份页码；
+ * 相邻页提前组合并预取图片，弱网下也能边看边加载。底部常显章名与页码。
+ */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun MangaPagedReader(
     chapter: ChapterContent,
     palette: ReaderPalette,
+    prefs: ReaderPrefs,
+    initialPage: Int,
+    onPage: (Int) -> Unit,
     onTapCenter: () -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
@@ -1756,42 +1905,101 @@ private fun MangaPagedReader(
         }
         return
     }
-    val pagerState = rememberPagerState(pageCount = { images.size })
-    // 切章时把分页拉回第 1 页。MangaPagedReader 处于固定组合位置，chapter 变化不重建本 composable，
-    // rememberPagerState 的 currentPage 会停在旧章页码（新章页数够时错位、不够时被 coerce 到末页）。
-    LaunchedEffect(chapter.id) { pagerState.scrollToPage(0) }
+    val pagerState = rememberPagerState(
+        initialPage = MangaPaging.restorePage(initialPage, images.size),
+        pageCount = { images.size },
+    )
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptic = rememberHaptic()
+
+    fun goPage(delta: Int) {
+        val target = MangaPaging.stepPage(pagerState.currentPage, delta, images.size)
+        if (target == null) {
+            if (delta > 0) onNextChapter() else onPrevChapter()
+            return
+        }
+        if (prefs.hapticTurn) haptic.light()
+        scope.launch { pagerState.animateScrollToPage(target) }
+    }
+
+    // 当前页变化即上报进度；同时预取前后相邻页的图片。
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }.collect { page ->
+            onPage(page)
+            val loader = context.imageLoader
+            for (delta in listOf(1, 2, -1)) {
+                val idx = page + delta
+                if (idx !in images.indices) continue
+                loader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(mangaImageModel(images[idx]))
+                        .build(),
+                )
+            }
+        }
+    }
+
+    // 音量键翻页 与正文走同一条指令流（Activity 捕获音量键后转发）。
+    LaunchedEffect(prefs.volumeTurn) {
+        if (!prefs.volumeTurn) return@LaunchedEffect
+        ReaderPager.commands.collect { delta -> goPage(delta) }
+    }
 
     Box(
         Modifier
             .fillMaxSize()
             .background(palette.background)
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onTapCenter() })
+            .pointerInput(prefs.tapTurn, prefs.mangaMode, images.size) {
+                detectTapGestures(onTap = { offset ->
+                    val w = size.width.toFloat()
+                    val edge = w * (1f - ReaderMetrics.centerTapRatio) / 2f
+                    when {
+                        !prefs.tapTurn -> onTapCenter()
+                        offset.x < edge -> goPage(-1)
+                        offset.x > w - edge -> goPage(1)
+                        else -> onTapCenter()
+                    }
+                })
             }
     ) {
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 2,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val imgPath = images[page]
-            val model = remember(imgPath) {
-                if (imgPath.startsWith("/") || imgPath.startsWith("file://")) {
-                    File(imgPath.removePrefix("file://"))
-                } else {
-                    imgPath
-                }
-            }
+            val model = remember(imgPath) { mangaImageModel(imgPath) }
+            var attempt by remember(imgPath) { mutableIntStateOf(0) }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(model)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = "第 ${page + 1} 页",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                key(attempt) {
+                    SubcomposeAsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(model)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = "第 ${page + 1} 页",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                        loading = {
+                            MangaImagePlaceholder(
+                                index = page,
+                                total = images.size,
+                                palette = palette,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        },
+                        error = {
+                            MangaImageError(
+                                index = page,
+                                total = images.size,
+                                palette = palette,
+                                onRetry = { attempt++ },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        },
+                    )
+                }
             }
         }
 
@@ -1799,6 +2007,7 @@ private fun MangaPagedReader(
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(bottom = Space.md)
                 .clip(RoundedCornerShape(Radius.sm))
                 .background(Color.Black.copy(alpha = 0.65f))
@@ -2313,8 +2522,9 @@ private fun ReaderTopBar(
                 onClick = onToggleMangaMode,
                 contentPadding = PaddingValues(horizontal = Space.xs, vertical = 0.dp),
             ) {
+                // 按钮写的是「点了会切到哪」，不是当前模式；否则条漫下写着「条漫」没人知道能点。
                 Text(
-                    text = if (mangaMode == "vertical") "条漫" else "翻页",
+                    text = if (mangaMode == "vertical") "翻页" else "条漫",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.accent,
@@ -2486,7 +2696,7 @@ private fun ReaderFindBar(
 private fun ReaderBottomBar(
     palette: ReaderPalette,
     ttsSpeaking: Boolean,
-    isAudio: Boolean,
+    showTts: Boolean,
     onOpenToc: () -> Unit,
     onOpenComments: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -2494,13 +2704,13 @@ private fun ReaderBottomBar(
 ) {
     val t = LocalTokens.current
     // 标签以 [ReaderMetrics.bottomActions] 为准（单测钉住顺序），这里只补图标与动作；
-    // 「听书」只在有声书里出现，朗读中换成「暂停」。
+    // 普通文字书与有声书都能直接朗读本章，漫画没有文字可读，不显示「听书」；朗读中换成「暂停」。
     val labels = ReaderMetrics.bottomActions
     val actions = buildList {
         add(Triple(labels[0], Icons.Filled.Menu, onOpenToc))
         add(Triple(labels[1], Icons.Filled.ChatBubbleOutline, onOpenComments))
         add(Triple(labels[2], Icons.Filled.Settings, onOpenSettings))
-        if (isAudio) {
+        if (showTts) {
             add(
                 Triple(
                     if (ttsSpeaking) "暂停" else labels[3],
@@ -2933,19 +3143,51 @@ private fun ReaderSettingsSheet(
                     onPrefs(prefs.copy(theme = if (on) "auto" else selectedThemeKey))
                 },
             )
-            ReaderSheetRow(label = "亮度") {
-                val idx = ReaderPrefs.BRIGHTNESSES.indices.minByOrNull {
-                    abs(ReaderPrefs.BRIGHTNESSES[it] - prefs.brightness)
-                } ?: 0
-                ReaderSegmented(
-                    options = ReaderPrefs.BRIGHTNESS_LABELS,
-                    selected = ReaderPrefs.BRIGHTNESS_LABELS[idx],
-                    modifier = Modifier.weight(1f),
-                    onSelect = { label ->
-                        val i = ReaderPrefs.BRIGHTNESS_LABELS.indexOf(label)
-                        if (i >= 0) onPrefs(prefs.copy(brightness = ReaderPrefs.BRIGHTNESSES[i]))
-                    },
-                )
+            ReaderToggleRow(
+                label = "亮度跟随系统",
+                checked = prefs.brightness < 0f,
+                trailing = if (prefs.brightness < 0f) "当前跟随系统" else "手动 ${(prefs.brightness * 100).roundToInt()}%",
+                onChange = { follow ->
+                    onPrefs(
+                        prefs.copy(
+                            brightness = if (follow) -1f else ReaderPrefs.DEFAULT_BRIGHT,
+                        ),
+                    )
+                },
+            )
+            if (prefs.brightness >= 0f) {
+                ReaderSheetRow(label = "亮度") {
+                    Slider(
+                        value = prefs.brightness.coerceIn(ReaderPrefs.MIN_BRIGHT, ReaderPrefs.MAX_BRIGHT),
+                        onValueChange = { v ->
+                            val snapped = (v / ReaderPrefs.BRIGHT_STEP).roundToInt() * ReaderPrefs.BRIGHT_STEP
+                            onPrefs(
+                                prefs.copy(
+                                    brightness = snapped.coerceIn(
+                                        ReaderPrefs.MIN_BRIGHT,
+                                        ReaderPrefs.MAX_BRIGHT,
+                                    ),
+                                ),
+                            )
+                        },
+                        valueRange = ReaderPrefs.MIN_BRIGHT..ReaderPrefs.MAX_BRIGHT,
+                        colors = SliderDefaults.colors(
+                            thumbColor = t.accent,
+                            activeTrackColor = t.accent,
+                            inactiveTrackColor = t.rule,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = Space.xs),
+                    )
+                    Text(
+                        text = "${(prefs.brightness * 100).roundToInt()}%",
+                        fontSize = 11.sp,
+                        color = t.ink3,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.width(36.dp),
+                    )
+                }
             }
             ReaderSheetRow(label = "翻页") {
                 ReaderSegmented(

@@ -138,8 +138,10 @@ data class ReaderPrefs(
         val TRACKINGS = listOf(0f, 0.02f, 0.05f)
         val TRACKING_LABELS = listOf("默认", "微松", "加宽")
 
-        /** 屏内亮度四档 -1 跟随系统，其余为窗口亮度。 */
-        val BRIGHTNESSES = listOf(-1f, 0.25f, 0.55f, 1f)
-        val BRIGHTNESS_LABELS = listOf("跟随", "暗", "中", "亮")
+        /** 屏内亮度默认档（未开启「跟随系统」时滑杆的起始值）。 */
+        const val DEFAULT_BRIGHT = 0.55f
+
+        /** 亮度滑杆的步进 0.05，覆盖 0.1–1.0 共 18 档。 */
+        const val BRIGHT_STEP = 0.05f
     }
 }

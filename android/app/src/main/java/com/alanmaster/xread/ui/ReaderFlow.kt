@@ -19,6 +19,9 @@ internal object ReaderFlow {
     fun contentSize(chapter: ChapterContent): Int =
         if (chapter.isManga) chapter.images.size else chapter.paragraphs.size
 
+    /** 本章最后一个内容项的下标（正文是最后一段，漫画是最后一页）；空章返回 -1。 */
+    fun lastContentIndex(chapter: ChapterContent): Int = contentSize(chapter) - 1
+
     /** 章 k 的页眉所在列表下标。 */
     fun offsetOf(flow: List<ChapterContent>, chapter: Int): Int {
         var offset = 0

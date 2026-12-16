@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import kotlin.math.roundToInt
 
 class ReaderPrefsTest {
     @get:Rule val temp = TemporaryFolder()
@@ -58,6 +59,17 @@ class ReaderPrefsTest {
         assertEquals(-1f, ReaderPrefs(brightness = -1f).normalized().brightness, 0.001f)
         assertEquals(ReaderPrefs.MAX_BRIGHT, ReaderPrefs(brightness = 3f).normalized().brightness, 0.001f)
         assertEquals(ReaderPrefs.MIN_BRIGHT, ReaderPrefs(brightness = 0.01f).normalized().brightness, 0.001f)
+    }
+
+    @Test fun brightnessSliderDefaultAndStepStayInRange() {
+        val def = ReaderPrefs.DEFAULT_BRIGHT
+        assertEquals(def, ReaderPrefs(brightness = def).normalized().brightness, 0.001f)
+        // 滑杆档位必须落在范围内，且默认值正好是其中一档
+        val steps = ((ReaderPrefs.MAX_BRIGHT - ReaderPrefs.MIN_BRIGHT) / ReaderPrefs.BRIGHT_STEP).roundToInt()
+        assertEquals(18, steps)
+        val defIndex = ((def - ReaderPrefs.MIN_BRIGHT) / ReaderPrefs.BRIGHT_STEP).roundToInt()
+        assertEquals(def, ReaderPrefs.MIN_BRIGHT + defIndex * ReaderPrefs.BRIGHT_STEP, 0.001f)
+        assertEquals(0.33f, ReaderPrefs(brightness = 0.33f).normalized().brightness, 0.001f)
     }
 
     @Test fun keepsMarginTrackingAndHapticAcrossDisk() {
